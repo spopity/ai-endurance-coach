@@ -18,7 +18,8 @@ from pydantic import BaseModel
 from core.chat import SYNC_WINDOW_DAYS, run_sync, stream_reply
 from core.overview import build_overview, cached as _cached, clear_cache, query as _query, rnd as _f
 from core.next_session import (
-    ProposalError, apply_proposal, discard_proposal, get_or_decide, latest_activity, latest_decision, session_line,
+    ProposalError, apply_proposal, discard_proposal, code_session, get_or_decide, latest_activity, latest_decision,
+    session_line,
     why_line,
 )
 from core.readiness import current_readiness
@@ -26,7 +27,7 @@ from core.focus import MODES as FOCUS_MODES, get_focus, set_focus
 from core.injury_checks import run_injury_checks
 from core.plan import upcoming_plan
 from core.schedule import TZ as SCHEDULE_TZ, build as build_schedule
-from core import strava, workouts
+from core import strava, today as today_plan, workouts
 from core.strava_notes import build_note, load_activity, publish_note, require_write_scope, strava_url
 from core.races import fetch_upcoming_races
 from core.usage import usage_summary
@@ -179,9 +180,20 @@ def _next_session_payload() -> dict:
     except Exception as e:
         logger.warning(f"Readiness unavailable: {e}")
         readiness = None
+    try:   # is the next session today's locked plan, or still provisional (core/today.py)?
+        nxt = _cached("next_code_session", 60, code_session)
+        lock = today_plan.load()
+        last = lock["history"][-1] if lock else None
+        plan = {"provisional": nxt["provisional"], "date": nxt["date"],
+                "version": lock and lock["version"], "decided_at": lock and lock["decided_at"],
+                "changed": (last and lock["version"] > 1) and {"at": last["at"], "reason": last["reason"]}}
+    except Exception as e:
+        logger.warning(f"Today's plan unavailable: {e}")
+        plan = None
     return {
         "readiness": {"level": readiness["level"], "verdict": readiness["verdict"]} if readiness else None,
         "decision": {**d, "session": session_line(d["decision"]), "why": why_line(d["decision"])} if d else None,
+        "plan": plan,
     }
 
 

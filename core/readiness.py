@@ -241,27 +241,30 @@ def morning_verdict(today: date | None = None) -> dict | None:
 
 
 def night_data(today: date | None = None) -> dict:
-    """Is last night's data in? {ready, missing: [what isn't], tsb, rhr_watch, rhr_intervals}.
-    Ready = today's sleep and HRV from the watch are stored, and Intervals.icu's resting HR has
-    replaced its overnight placeholder (within RHR_MATCH_BPM of the watch's) - that resting HR
-    re-scores every HR-based session's load, so form (TSB) is only final after it."""
+    """Is last night's data in? {ready, missing: [what isn't], pending, tsb, rhr_watch, rhr_intervals}.
+    Ready = today's sleep and HRV from the watch are stored. Today's resting HR doesn't hold the
+    morning up any more (2026-12-02): Garmin often fills it in only in the afternoon (on 1 and 2 Dec
+    it was still empty at 13:00), so it is listed in `pending` instead. When the watch's value is
+    there, Intervals.icu's resting HR must match it (within RHR_MATCH_BPM, or be the value the bot
+    set itself): that resting HR re-scores every HR-based session's load, so form (TSB) is only
+    final after it."""
     today = today or _local_today()
     rows = query("SELECT sleep_end, hrv, resting_hr FROM daily_metrics WHERE day = %s;", (today,))
     r = rows[0] if rows else {}
     prof = query("SELECT resting_hr FROM athlete_profile WHERE id = 1;")
     setting = prof[0]["resting_hr"] if prof else None
     watch = r.get("resting_hr")
-    missing = []
+    missing, pending = [], []
     if not r.get("sleep_end"):
         missing.append("last night's sleep")
     if r.get("hrv") is None:
         missing.append("last night's HRV")
     if watch is None:
-        missing.append("today's resting HR")
+        pending.append("today's resting HR")
     elif setting is not None and abs(float(setting) - float(watch)) > RHR_MATCH_BPM \
             and not _set_by_us(setting):
         missing.append(f"Intervals.icu's updated resting HR (still {setting:.0f} bpm, watch {watch:.0f})")
-    return {"ready": not missing, "missing": missing, "tsb": _tsb(),
+    return {"ready": not missing, "missing": missing, "pending": pending, "tsb": _tsb(),
             "rhr_watch": watch and float(watch), "rhr_intervals": setting and float(setting)}
 
 

@@ -5,11 +5,13 @@ The athlete's own feedback, collected by the Telegram bot in a few taps:
   how the legs feel (session_feedback). The RPE is also written to the activity on Intervals.icu
   (icu_rpe), where it gives the session an RPE x minutes load (session_rpe) - the only load a
   gym session really has, as its heart-rate load is near zero,
-- every morning after the briefing: body (fresh / normal / sore / very sore / a bit off / ill),
-  the night (good / ok / poor), life stress (low / normal / high) and motivation
-  (daily_checkin) - a short Hooper-style well-being check. It also covers yesterday's easy
-  sessions, which get no question of their own. "A bit off" is the athlete's half of the illness
-  early warning (core/illness.py); a poor night together with high stress trims the day.
+- every morning BEFORE the day is decided (core/today.py): body (fresh / normal / sore / very
+  sore / very tired after a rough night / unwell (a bit off) / ill), the night (good / ok / poor),
+  life stress (low / normal / high) and motivation (daily_checkin) - a short Hooper-style
+  well-being check. It also covers yesterday's easy sessions, which get no question of their own.
+  "Unwell" is the athlete's half of the illness early warning (core/illness.py); "very tired" is
+  a recovery signal of its own (amber; red together with another one, like HRV below normal);
+  "ill" is a sick day; a poor night together with high stress trims the day.
 
 It feeds the readiness verdict (signals()), the coach's context (context()) and, for
 "ill", the availability file. Numbers come from taps, never from the model.
@@ -36,8 +38,8 @@ def query(sql: str, params=()) -> list[dict]:
 ASK_WITHIN_HOURS = 36           # sessions older than this aren't asked about any more
 NOT_ASKED_TYPES = ("Walk",)
 LEGS = {"fresh": "Fresh", "normal": "Normal", "heavy": "Heavy", "sore": "Sore"}
-BODY = {"fresh": "Fresh", "normal": "Normal", "sore": "Sore", "very_sore": "Very sore", "off": "A bit off",
-        "ill": "Ill"}
+BODY = {"fresh": "Fresh", "normal": "Normal", "sore": "Sore", "very_sore": "Very sore",
+        "tired": "Very tired (rough night)", "off": "Unwell (a bit off)", "ill": "Ill"}
 SLEEP = {"good": "Good", "ok": "OK", "poor": "Poor"}
 STRESS = {"low": "Low", "normal": "Normal", "high": "High"}
 MOTIVATION = {"high": "High", "normal": "Normal", "low": "Low"}
@@ -161,6 +163,17 @@ def save_checkin(day: date, **answers):
     """, (day, *[answers[c] for c in cols]))
 
 
+def checkin_asked(day: date) -> bool:
+    """Was this morning's check-in sent (answered or not)?"""
+    return bool(query("SELECT 1 FROM daily_checkin WHERE day = %s;", (day,)))
+
+
+def checkin_complete(day: date) -> bool:
+    """All of this morning's check-in answered (ill ends it after the first question)."""
+    return bool(query("SELECT 1 FROM daily_checkin WHERE day = %s AND answered_at IS NOT NULL "
+                      "AND (body = 'ill' OR motivation IS NOT NULL);", (day,)))
+
+
 # --- reading it back ---
 
 def today_checkin(today: date | None = None) -> dict | None:
@@ -199,7 +212,9 @@ def signals(today: date | None = None) -> tuple[list[str], list[str]]:
             amber.append("sore and low motivation")
         elif c["body"] == "off":
             amber.append("feeling a bit off")
-        if c.get("sleep") == "poor" and c.get("stress") == "high":
+        elif c["body"] == "tired":
+            amber.append("very tired after a rough night")
+        if c.get("sleep") == "poor" and c.get("stress") == "high" and c["body"] != "tired":
             amber.append("poor night and high life stress")
     last = next(iter(recent_sessions(1)), None)
     if last and last["start_time"] >= datetime.now(timezone.utc) - timedelta(hours=36):

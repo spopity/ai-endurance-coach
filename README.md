@@ -211,7 +211,8 @@ Optional settings (commented out in `.env.example`):
 |---|---|---|
 | `OLLAMA_MODEL` | `qwen3:8b` | Local model for routing, injury answers and Local-only mode |
 | `HOME_LOCATION` | built-in default | Town used for race weather when a race has no location, e.g. `Girona, Spain` |
-| `BRIEFING_TIME` | `07:00` | Daily Telegram briefing time, in the app's timezone (§7.1) |
+| `BRIEFING_TIME` | `07:00` | When the morning check starts: it waits for last night's sleep and HRV, in the app's timezone (§7.1) |
+| `BRIEFING_CUTOFF` | `08:00` | The day's plan is decided by then at the latest, with or without the watch's night |
 | `LIFE_AGENT_ENABLED` | `false` | Enables the Google Calendar agent (§4.4) |
 | `KOM_URL` / `KOM_API_TOKEN` | `http://127.0.0.1:8010` / unset | The optional separate KOM agent service and the token it checks |
 

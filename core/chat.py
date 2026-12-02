@@ -137,7 +137,17 @@ async def run_sync(days: int = SYNC_WINDOW_DAYS) -> str:
         logger.warning(f"Profile sync failed: {e}")
         parts.append("Profile: sync failed")
     try:
-        # No new activity for a day: the next session is re-decided instead of waiting to be done.
+        # Late night data (a bad HRV) or a new session's feedback can make today's readiness worse:
+        # today's locked plan follows (core/today.py; the bot edits its morning message).
+        from core import today as today_plan
+        from core.overview import clear_cache
+        clear_cache()   # fresh numbers after the sync
+        if change := await asyncio.to_thread(today_plan.check):
+            parts.append(f"Today's plan: v{change['plan']['version']} ({change['reason']})")
+    except Exception as e:
+        logger.warning(f"Today's plan re-check failed: {e}")
+    try:
+        # No new activity for a day, or the plan's next session changed: the next session is re-decided.
         if await asyncio.to_thread(refresh_next_session):
             parts.append("Next session: re-decided")
     except Exception as e:

@@ -23,9 +23,11 @@ Workout text (Intervals.icu workout builder syntax):
   cached in state/workouts/pinned.json by text + FTP + HR zones; failures retry after an hour,
 - every workout starts with a fueling line (core/nutrition.py): carbs before / per hour during
   / protein and carbs after, from duration, intensity and weight,
-- amber readiness drops one rep of the main set and adds the warm-up test; a "max N min" day
-  shortens warm-up/cool-down first, then drops reps; red readiness is already short and easy
-  in the plan.
+- amber readiness (day 1 of the plan only): the plan's text already has one rep fewer in the
+  main set (core/schedule.amber_text, pinned sessions included) or, for an easy session, ~20%
+  fewer minutes (amber_easy_text), so the workout is built as the text says, plus the warm-up
+  test; a "max N min" day shortens warm-up/cool-down first, then drops reps; red readiness is
+  already short and easy in the plan.
 
 Planned vs done: Intervals.icu pairs each activity with the planned workout of its day and
 reports a compliance %. `match()` finds the pushed workout behind an activity; the 7-day plan
@@ -67,7 +69,6 @@ EVENT_TYPE = {"ride": "Ride", "run": "Run", "gym": "WeightTraining"}
 GYM_MINUTES = {"gym_legs": 45, "gym_upper": 35, "gym_core": 25}
 WARMUP_TEST = ("Warm-up test: if HR runs high or the legs feel flat after the warm-up, "
                "ride/run the rest easy instead.")
-AMBER_TRIM = 0.2   # amber: easy sessions ~20% shorter (to the nearest 5 min)
 
 
 class WorkoutError(Exception):
@@ -219,25 +220,29 @@ def _ride_blocks(s: dict, wk: str, deload: bool, amber: bool, max_min: int | Non
                 ("Endurance", 1, [(max(600, (mins - 50) * 60), f"60-{z2}% 85-95rpm", "")]),
                 ("Late efforts", 2, [(600, "88-94%", "Sweet spot on tired legs"), (300, "55%", "Easy")]),
                 ("Cooldown", 1, [(300, "50%", "")])])
-        return (f"Long ride {mins} min Z2", _steady(mins, f"60-{z2}% 85-95rpm", "50-60%", max_min))
-    # easy ride
+        return (f"Long ride {min(mins, max_min or mins)} min Z2", _steady(mins, f"60-{z2}% 85-95rpm", "50-60%", max_min))
+    # easy ride: the minutes the plan's text gives ("60-75 min" -> 65, amber "55 min" -> 55)
+    m = re.match(r"(\d+)(?:-(\d+))? min", detail or "")
+    plan_min = (int(m.group(1)) + int(m.group(2) or m.group(1))) // 10 * 5 if m else (50 if deload else 65)
     if deload:
-        return ("Easy ride 50 min", _steady(50, "50-68%", "50%", max_min))
+        mins = min(plan_min, max_min or plan_min)
+        return (f"Easy ride {mins} min", _steady(plan_min, "50-68%", "50%", max_min))
     if "sprints" in detail:
-        mins = min(65, max_min or 65)
+        mins = min(plan_min, max_min or plan_min)
         return ("Endurance + sprints", [
             ("Warmup", 1, [(900, "Ramp 50-70% 90rpm", "")]),
             ("Sprints", 7, [(15, "150%", "Sprint"), (165, "55%", "Easy")]),
             ("Endurance", 1, [(max(300, mins * 60 - 900 - 1260 - 600), f"62-{z2}% 85-95rpm", "")]),
             ("Cooldown", 1, [(600, "50%", "")])])
     if "2 min hard" in detail:
-        mins = min(70, max_min or 70)
+        mins = min(70 if plan_min >= 65 else plan_min, max_min or 70)
         return ("Endurance + 5x2 min", [
             ("Warmup", 1, [(900, "Ramp 50-70% 90rpm", "")]),
             ("Hard efforts", 5, [(120, "106-115%", ""), (180, "55%", "Easy")]),
             ("Endurance", 1, [(max(300, mins * 60 - 900 - 1500 - 600), f"62-{z2}% 85-95rpm", "")]),
             ("Cooldown", 1, [(600, "50%", "")])])
-    return ("Endurance ride 65 min", _steady(65, f"62-{z2}% 85-95rpm", "50-60%", max_min))
+    mins = min(plan_min, max_min or plan_min)
+    return (f"Endurance ride {mins} min", _steady(plan_min, f"62-{z2}% 85-95rpm", "50-60%", max_min))
 
 
 def _run_blocks(s: dict, wk: str, deload: bool, amber: bool, max_min: int | None) -> tuple[str, list]:
@@ -450,15 +455,18 @@ def pinned_steps(text: str, sport: str) -> dict | None:
 
 # --- one session -> one workout ---
 
-def build_workout(s: dict, day: dict, week: dict, readiness: str) -> dict:
+def build_workout(s: dict, day: dict, week: dict, readiness: str | None = None) -> dict:
+    """One session of the plan as a workout. Readiness comes with the session (`adjust`, set by
+    core/schedule.py on day 1 only): the plan's text already carries the trim (one rep fewer, or
+    ~20% fewer minutes - pinned sessions too), so it is built as written plus the warm-up test.
+    `readiness` is unused (kept for old callers)."""
     sport, k = s["sport"], s["kind"]
     wk = week.get("kind") or ""
     deload = bool(week.get("deload"))
     max_min = day.get("max_minutes")
-    amber = readiness == "amber" and s["hard"] and sport != "gym"
-    # Amber trims the easy sessions too, ~20% shorter (coach rule 11 - the same session the
-    # "next session" decision names); hard ones lose a rep instead (above).
-    amber_easy = readiness == "amber" and not s["hard"] and sport != "gym" and not s["pinned"]
+    # Amber is already in the plan's text (core/schedule.amber_text / amber_easy_text): one rep
+    # fewer, or an easy session ~20% shorter - built as written, plus the warm-up test.
+    amber = s.get("adjust") == "amber" and sport != "gym"
     notes = [s["note"]] if s.get("note") else []
     conv = pinned_steps(s["detail"], sport) if s["pinned"] and sport != "gym" else None
     if conv:
@@ -470,14 +478,10 @@ def build_workout(s: dict, day: dict, week: dict, readiness: str) -> dict:
         minutes = 30 if deload and k == "gym_legs" else GYM_MINUTES.get(k, 30)
     else:
         build = _ride_blocks if sport == "ride" else _run_blocks
-        name, blocks = build(s, wk, deload, amber, max_min)
-        if amber_easy:
-            trimmed = max(20, 5 * round(_total(blocks) / 60 * (1 - AMBER_TRIM) / 5))
-            if trimmed < round(_total(blocks) / 60):
-                name, blocks = build(s, wk, deload, amber, min(max_min or trimmed, trimmed))
+        name, blocks = build(s, wk, deload, False, max_min)
         text, minutes, structured = _render(blocks), round(_total(blocks) / 60), True
-        if amber or amber_easy:
-            notes.append(WARMUP_TEST)
+    if amber:
+        notes.append(WARMUP_TEST)
     if sport == "ride" and structured:
         text = scale_percent(text, _ftp_scale())
     hard_long = bool(re.search(r"sweet spot|all-out|threshold", s["detail"] or "", re.I))
@@ -617,9 +621,18 @@ def for_day(d: date | None = None) -> dict:
             w.update({k: prev[k] for k in ("name", "description", "moving_time_sec", "structured") if k in prev})
         w["in_plan"] = True
         current[key] = w
-    for key, prev in stored.items():   # pushed sessions the plan no longer has
-        if key not in current and prev.get("status") == "pushed":
-            current[key] = {**prev, "in_plan": False, "changed": False}
+    gone = [k for k, prev in stored.items() if k not in current and prev.get("status") == "pushed"]
+    done_sports = set()
+    if gone:   # a pushed session that is gone from the plan because it was done today isn't "removed"
+        try:
+            from core.schedule import SPORT, _done
+            done_sports = {SPORT[x["kind"]] for x in _done(the_day, the_day)}
+        except Exception as e:
+            logger.warning(f"Done sessions unavailable: {e}")
+    for key in gone:   # pushed sessions the plan no longer has: done, or to remove from Intervals
+        prev = stored[key]
+        done = prev.get("sport") in done_sports
+        current[key] = {**prev, "in_plan": done, "done": done, "changed": False}
     return {"date": the_day.isoformat(), "weekday": day["weekday"], "status": day["status"],
             "readiness": plan["readiness"], "workouts": list(current.values())}
 

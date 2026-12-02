@@ -62,7 +62,7 @@ export function NextSessionCard({ refreshKey, onAsk }: { refreshKey: number; onA
       ) : deciding ? (
         <div className="flex items-center gap-2 py-3 text-sm text-slate-300">
           <RefreshCw size={15} className="animate-spin text-violet-400" />
-          The coach is deciding your next session...
+          Getting your next session from the plan...
         </div>
       ) : d ? (
         <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
@@ -71,8 +71,16 @@ export function NextSessionCard({ refreshKey, onAsk }: { refreshKey: number; onA
               {d.session}
             </p>
             {d.why && <p className="mt-1 text-sm text-slate-400">{d.why}</p>}
+            {data.plan?.changed && (
+              <p className="mt-2 text-xs text-amber-300/90">
+                Updated {data.plan.changed.at.slice(11, 16)} (v{data.plan.version}): {data.plan.changed.reason}
+              </p>
+            )}
             <p className="mt-2 truncate text-[11px] text-slate-500">
-              {d.decided_by === "athlete" ? "Your change, applied" : "Decided"} {timeAgo(d.decided_at)} · after {d.after_activity}
+              {data.plan?.provisional
+                ? "Provisional - final after the morning check"
+                : `Today's plan, decided ${data.plan?.decided_at?.slice(11, 16) ?? timeAgo(d.decided_at)} at the morning check`}
+              {" · "}after {d.after_activity}
             </p>
           </div>
           <div className="flex shrink-0 gap-2">
@@ -82,13 +90,13 @@ export function NextSessionCard({ refreshKey, onAsk }: { refreshKey: number; onA
             >
               <MessageCircle size={13} /> Ask coach
             </button>
-            <button
+            {data.plan?.provisional && <button
               onClick={() => decide(true)}
-              title="Decide again with the latest data (e.g. after this morning's HRV)"
+              title="Look at the plan again with the latest data (the session is final after the morning check)"
               className="inline-flex items-center gap-1.5 rounded-lg bg-white/[0.05] px-2.5 py-1.5 text-xs font-medium text-slate-300 ring-1 ring-white/10 transition hover:bg-white/10"
             >
-              <RefreshCw size={13} /> Re-decide
-            </button>
+              <RefreshCw size={13} /> Refresh
+            </button>}
           </div>
         </div>
       ) : (

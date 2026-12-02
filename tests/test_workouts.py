@@ -9,8 +9,10 @@ DAY = {"max_minutes": None}
 WEEK = {"kind": "build_2", "deload": False}
 
 
-def session(kind: str, detail: str, sport: str = "ride", hard: bool = True, pinned: bool = False) -> dict:
-    return {"kind": kind, "sport": sport, "title": kind, "detail": detail, "hard": hard, "pinned": pinned, "note": None}
+def session(kind: str, detail: str, sport: str = "ride", hard: bool = True, pinned: bool = False,
+            adjust: str | None = None) -> dict:
+    return {"kind": kind, "sport": sport, "title": kind, "detail": detail, "hard": hard, "pinned": pinned, "note": None,
+            "adjust": adjust}
 
 
 BIKE_DETAILS = [
@@ -72,12 +74,40 @@ def test_zone_2_follows_lt1(monkeypatch):
 
 
 def test_amber_drops_a_rep_and_adds_the_warm_up_test():
-    s = session("bike_q", BIKE_DETAILS[4])
-    green = W.parse_check(W.build_workout(s, DAY, WEEK, "green")["description"])[1]
-    amber_w = W.build_workout(s, DAY, WEEK, "amber")
+    from core.schedule import amber_text
+    green = W.parse_check(W.build_workout(session("bike_q", BIKE_DETAILS[4]), DAY, WEEK)["description"])[1]
+    text, change = amber_text(BIKE_DETAILS[4])          # the plan writes the trim into the text
+    assert change == "3x12 -> 2x12" and "(~60 min)" in text
+    amber_w = W.build_workout(session("bike_q", text, adjust="amber"), DAY, WEEK)
     amber = W.parse_check(amber_w["description"])[1]
-    assert max(r for r, _ in green) == 3 and max(r for r, _ in amber) == 2
+    assert max(r for r, _ in green) == 3 and max(r for r, _ in amber) == 2   # one rep fewer, not two
     assert W.WARMUP_TEST in amber_w["description"]
+
+
+@pytest.mark.parametrize("detail, expected, change", [
+    ("Threshold 3x10 min at 267-295 W, 5 min easy between (~65 min), warm-up test first + Gym heavy legs 35-40 min",
+     "Threshold 2x10 min at 267-295 W, 5 min easy between (~50 min), warm-up test first + Gym heavy legs 35-40 min",
+     "3x10 -> 2x10"),
+    ("VO2max 5x4 min at 297-336 W, equal easy recoveries; 15 min warm-up, 10 min cool-down (~65 min)",
+     "VO2max 4x4 min at 297-336 W, equal easy recoveries; 15 min warm-up, 10 min cool-down (~55 min)", "5x4 -> 4x4"),
+    ("VO2max 3x3 min at 297-336 W, equal easy recoveries (~45 min)", None, None),          # VO2 floor: 3 reps
+    ("Threshold 2x10 min at 267-295 W, 5 min easy between (~50 min)", None, None),        # already 2
+    ("Threshold run 45 min: 10 min easy + 3x20 s strides, 3x7 min at 155-162 bpm, 2 min jog between",
+     "Threshold run 45 min: 10 min easy + 3x20 s strides, 2x7 min at 155-162 bpm, 2 min jog between", "3x7 -> 2x7"),
+    ("Hills 8x60 s hard uphill, jog down", "Hills 7x60 s hard uphill, jog down", "8x60s -> 7x60s"),
+    ("Zwift race", None, None),
+])
+def test_amber_text_drops_one_rep_of_the_main_set(detail, expected, change):
+    from core.schedule import amber_text
+    text, what = amber_text(detail)
+    assert what == change and text == (expected or detail)
+
+
+def test_a_trimmed_pinned_session_still_passes_the_fidelity_check():
+    from core.schedule import amber_text
+    text, _ = amber_text("Threshold 3x10 min at 267-295 W, 5 min easy between (~65 min), warm-up test first")
+    converted = "Warmup\n- 15m 55-70%\n\nMain set 2x\n- 10m 95-105%\n- 5m 50%\n\nCooldown\n- 5m 50%"
+    assert W.check_pinned(text, converted)[1] == []
 
 
 def test_short_day_fits_the_time():
@@ -177,16 +207,35 @@ def test_workout_starts_with_fuel_line():
 # --- amber on easy sessions, change detection, push timing ---
 
 def test_amber_trims_an_easy_long_run_by_a_fifth():
+    from core.schedule import amber_easy_text
     s = session("long_run", "75-80 min easy, HR under 149, conversational", "run", hard=False)
-    w = W.build_workout(s, DAY, WEEK, "amber")
+    text, change = amber_easy_text(s["detail"])          # the plan writes the trim into the text
+    assert change == "75-80 min -> 60 min" and text.startswith("60 min easy")
+    w = W.build_workout({**s, "detail": text, "adjust": "amber"}, DAY, WEEK)
     assert w["moving_time_sec"] == 60 * 60 and w["name"].startswith("Long run 60 min")
     assert W.WARMUP_TEST in w["description"]
-    assert W.build_workout(s, DAY, WEEK, "green")["moving_time_sec"] == 77 * 60
+    assert W.build_workout(s, DAY, WEEK)["moving_time_sec"] == 77 * 60
+
+
+@pytest.mark.parametrize("kind, sport, detail, minutes", [
+    ("ride", "ride", "60-75 min Zone 2 (147-196 W), 85-95 rpm", 55),
+    ("long_ride", "ride", "135-150 min in Zone 2 (147-196 W), steady", 115),
+    ("run", "run", "35-45 min easy, HR under 149", 30),
+])
+def test_an_amber_easy_session_is_as_long_as_its_text_says(kind, sport, detail, minutes):
+    """2026-12-02: the plan said "60-75 min" with "~20% shorter" while the workout was 50 min, named "65 min"."""
+    from core.schedule import amber_easy_text
+    text, _ = amber_easy_text(detail)
+    assert text.startswith(f"{minutes} min")
+    w = W.build_workout(session(kind, text, sport, hard=False, adjust="amber"), DAY, WEEK)
+    assert w["moving_time_sec"] == minutes * 60 and f"{minutes} min" in w["name"]
 
 
 def test_a_shorter_workout_counts_as_changed_but_a_new_fuel_line_doesnt():
     s = session("long_run", "75-80 min easy, HR under 149, conversational", "run", hard=False)
-    green, amber = W.build_workout(s, DAY, WEEK, "green"), W.build_workout(s, DAY, WEEK, "amber")
+    from core.schedule import amber_easy_text
+    green = W.build_workout(s, DAY, WEEK)
+    amber = W.build_workout({**s, "detail": amber_easy_text(s["detail"])[0], "adjust": "amber"}, DAY, WEEK)
     assert W._signature(green) != W._signature(amber)
     refuel = dict(green, description="Fuel: other numbers\n\n" + W._steps(green["description"]))
     assert W._signature(green) == W._signature(refuel)
@@ -199,9 +248,15 @@ def one_day(tmp_path, monkeypatch):
     today = datetime.now(W.TZ).date()
     monkeypatch.setattr(W, "STATE_DIR", str(tmp_path))
     level = {"readiness": "green"}
-    day = {"date": today.isoformat(), "weekday": "Thu", "status": "available", "max_minutes": None,
-           "sessions": [session("long_run", "75-80 min easy, HR under 149, conversational", "run", hard=False)]}
-    monkeypatch.setattr(W, "_plan_day", lambda d: (day, {"weeks": [], "readiness": level["readiness"]}))
+    def plan_day(d):   # like core/schedule.py: day 1's readiness comes with the session, trim in the text
+        from core.schedule import amber_easy_text
+        amber = level["readiness"] == "amber"
+        detail = "75-80 min easy, HR under 149, conversational"
+        day = {"date": today.isoformat(), "weekday": "Thu", "status": "available", "max_minutes": None,
+               "sessions": [session("long_run", amber_easy_text(detail)[0] if amber else detail, "run", hard=False,
+                                    adjust="amber" if amber else None)]}
+        return day, {"weeks": [], "readiness": level["readiness"]}
+    monkeypatch.setattr(W, "_plan_day", plan_day)
     monkeypatch.setattr(W, "_week_kind", lambda monday: ("build_2", None))
     monkeypatch.setattr(W, "_weight", lambda: 70)
     calls = []
@@ -286,6 +341,16 @@ def test_night_data_waits_for_the_watch_and_intervals_resting_hr(monkeypatch):
     assert not n["ready"] and n["missing"] == ["Intervals.icu's updated resting HR (still 55 bpm, watch 50)"]
     _night_rows(monkeypatch, R, night, 52)                     # within 2 bpm: caught up
     assert R.night_data(d)["ready"]
+
+
+def test_night_data_does_not_wait_for_todays_resting_hr(monkeypatch):
+    """2026-12-01/02: Garmin's resting HR for the day arrived only in the afternoon."""
+    from datetime import date, datetime
+    from core import readiness as R
+    night = {"sleep_end": datetime(2026, 12, 2, 6, 32), "hrv": 56.0, "resting_hr": None}
+    _night_rows(monkeypatch, R, night, 50)
+    n = R.night_data(date(2026, 12, 2))
+    assert n["ready"] and n["missing"] == [] and n["pending"] == ["today's resting HR"]
 
 
 def test_early_briefing_does_not_fix_the_day_but_the_cutoff_does(monkeypatch):

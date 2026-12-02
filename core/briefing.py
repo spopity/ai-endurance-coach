@@ -1,10 +1,12 @@
 """
-Telegram morning briefing.
+Telegram morning briefing: ONE message a day (2026-12-02).
 
 Facts (readiness, HRV, load vs plan, warnings, race countdown) are computed
-deterministically from the same overview the dashboard uses. The session is the
-shared next-session decision (core/next_session.py), re-checked first with last
-night's sleep and HRV - so the briefing, the dashboard and Strava name the same one.
+deterministically from the same overview the dashboard uses. Below them, "Today": the day's
+locked plan (core/today.py) as the workouts that go to Intervals.icu (core/workouts.py) - the
+same sessions, numbers and notes the dashboard, the next session and the coach use - with the
+coach's one-line why. The bot puts the Push buttons under it and edits this same message when
+the plan changes (today_section renders any version).
 """
 import asyncio
 import logging
@@ -101,8 +103,9 @@ def build_briefing_facts() -> str:
         lines.append(f"• Today: **{av['today']}** - next training day {date.fromisoformat(av['next_training_day']):%a %d %b}")
     for e in (av or {}).get("entries", []):
         if e["kind"] == "planned":
-            when = "today" if e["from"] == today.isoformat() else f"{date.fromisoformat(e['from']):%a %d %b}"
-            lines.append(f"• Planned {when}: {e['session']}")
+            if e["from"] == today.isoformat():
+                continue          # today's session is in "Today" below, with the day's readiness applied
+            lines.append(f"• Planned {date.fromisoformat(e['from']):%a %d %b}: {e['session']}")
         elif e["from"] > today.isoformat():
             lines.append(f"• Coming up: {e['meaning']} {date.fromisoformat(e['from']):%a %d %b}"
                          + (f" - {date.fromisoformat(e['until']):%a %d %b}" if e["until"] != e["from"] else "")
@@ -170,4 +173,60 @@ async def build_briefing() -> str:
         logger.error(f"Briefing suggestion failed: {e}", exc_info=True)
         suggestion = "_(The coach couldn't be reached for today's suggestion.)_"
     return f"{facts}\n\n🎯 **Today**\n{suggestion.strip()}"
+
+
+# --- "Today": the locked plan as workouts ---
+
+SPORT_EMOJI = {"ride": "🚴", "run": "🏃", "gym": "🏋️"}
+STATUS_MARK = {"pushed": "✅ on Intervals.icu", "queued": "⏳ goes to Intervals.icu now", "skipped": "✖ skipped"}
+MAX_MESSAGE = 3900   # Telegram's limit is 4096
+
+
+def _workout_block(w: dict, steps: bool = True) -> str:
+    name = w["name"].replace(" (AI coach)", "")
+    mins = f" · {w['moving_time_sec'] // 60} min" if w.get("moving_time_sec") else ""
+    mark = STATUS_MARK.get(w["status"], "")
+    if w.get("changed"):
+        mark = "✏️ changed - tap Update to send it to Intervals.icu"
+    if w.get("done"):
+        mark = "✅ done"
+    elif not w.get("in_plan", True):
+        mark = "⚠️ on Intervals.icu but no longer in today's plan"
+    head = f"{SPORT_EMOJI.get(w['sport'], '•')} **{name}**{mins}" + (f" - {mark}" if mark else "")
+    if not steps:
+        return head
+    return f"{head}\n```\n{w['description'].strip()}\n```"
+
+
+def today_section(plan: dict | None, day: dict, why: str | None = None, steps: bool = True) -> str:
+    """Markdown for today's sessions: `plan` is the locked plan (None = provisional, before the
+    morning check), `day` is core/workouts.for_day(today)."""
+    head = "🎯 **Today**"
+    if plan and plan["version"] > 1:
+        last = plan["history"][-1]
+        head += f" - updated {last['at'][11:16]} (v{plan['version']}): {last['reason']}"
+    elif not plan:
+        head += " (provisional - final after the morning check)"
+    ws = [w for w in day.get("workouts", []) if w.get("in_plan", True) or w.get("status") == "pushed"]
+    lines = [head]
+    if not ws:
+        status = (plan or {}).get("status") or day.get("status") or "rest"
+        lines.append("Rest day." if status in ("available", "rest", "done") else f"No training today ({status}).")
+    for w in ws:
+        lines.append("")
+        lines.append(_workout_block(w, steps))
+    why = why or (plan or {}).get("why")
+    if why:
+        lines += ["", f"*{why}*"]
+    if plan and plan.get("missing"):
+        lines += ["", f"*Decided at {plan['decided_at'][11:16]} without {', '.join(plan['missing'])}.*"]
+    return "\n".join(lines)
+
+
+def morning_message(facts: str, plan: dict | None, day: dict, why: str | None = None) -> str:
+    """The whole morning message, steps left out if it would be too long for Telegram."""
+    text = f"{facts}\n\n{today_section(plan, day, why)}"
+    if len(text) > MAX_MESSAGE:
+        text = f"{facts}\n\n{today_section(plan, day, why, steps=False)}\n\n*Steps: /workout*"
+    return text
 

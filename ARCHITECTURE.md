@@ -228,13 +228,15 @@ instead of cancelling it (what coaches do on "meh" days):
   a later sync can re-score the numbers (a resting-HR change in Intervals.icu moved TSB from
   −20 to −18 on 2026-11-26) without turning the 60 min run back into 77 min. It can still get
   worse (a check-in answer, a session's feedback): the worse of the two wins.
-- **It waits for last night's data** (`readiness.night_data()`): Intervals.icu fills in a
-  provisional resting HR overnight (55-59) until the watch's night arrives (~50, often 1-2 h
-  after waking), and that resting HR re-scores every HR-based session's load. From
-  `BRIEFING_TIME` the bot syncs every 15 min and decides once today's sleep, HRV and resting HR
-  are stored and Intervals' resting HR is within 2 bpm of the watch's; at 10:00 it decides
-  anyway, and the briefing names what was missing. A `/briefing` before that is a preview: it
-  fixes nothing and sends no queued workout. A restart during the wait picks it up again.
+- **It waits for last night's data** (`readiness.night_data()`) and the check-in (§4.5b):
+  from `BRIEFING_TIME` (07:00) the bot syncs every 15 min and decides once today's sleep and
+  HRV are stored (and, when the watch's resting HR is there, Intervals' resting HR is within
+  2 bpm of it) **and** the morning check-in is answered; at `BRIEFING_CUTOFF` (08:00, the
+  athlete's choice since 2026-12-02) it decides anyway, and the message names what was missing.
+  Today's resting HR doesn't hold the morning up any more (`pending`): Garmin often filled it in
+  only in the afternoon (still empty at 13:00 on 1 and 2 Dec, so the old 10:00 cutoff decided
+  without data two days running). A `/briefing` before that is a preview: it fixes nothing and
+  sends no queued workout. A restart during the wait picks it up again.
 - **Measured at 13:00** (`readiness.log_midday()`, `state/readiness_log.jsonl`): the morning
   verdict next to a fresh one without the hold, with TSB and both resting HRs. It changes
   nothing; it shows how often the morning decision would have come out differently.
@@ -322,36 +324,67 @@ agent narrates it, the coach calls it as a tool, and the dashboard renders it.
 
 ### 4.5 Next session: one decision shared everywhere (`core/next_session.py`)
 
-After the most recent activity, the coach is asked once (forced to `ai_coach`) for
-`Session: …` / `Why: …`. The answer is stored on that activity row. The Strava note,
-the dashboard card and the chat context all read the stored decision, so they never
-disagree. Rules:
+After the most recent activity a `Session: …` / `Why: …` pair is stored on that activity row.
+Since 2026-12-02 the **session line comes from code** (`code_session()`): the next day with
+training in the 7-day plan - today's locked plan (§4.5b) while it has sessions left - with
+readiness, return to training and pinned sessions already applied, word for word. The coach
+(forced to `ai_coach`) only writes the one-line **why**; it can't re-word, trim or replace the
+session (on 2026-12-02 the plan said 3x10, the coach 2x10 and the workout 3x10). The dashboard
+card, the briefing and the chat context all read the stored decision. Rules:
 
 - Only the latest activity has a decision.
-- **It never just waits to be done.** `refresh()` re-decides it after every sync once it
-  is 24 h old without a new activity, and every morning before the briefing when it was
-  made before last night (an athlete-applied choice is kept for its full 24 h). The
-  re-decide prompt gives the days since the last training, last night's sleep/HRV and
-  the sessions still to do this week.
-- The morning briefing shows this same decision (no separate suggestion), and the
-  dashboard card decides automatically when there is none; "Re-decide" forces one.
+- **It never just waits to be done.** `refresh()` decides again after every sync once it
+  is 24 h old without a new activity, every morning before the briefing when it was made
+  before last night, and whenever the plan's session differs from the stored one (a new
+  version of today's plan, an applied change).
+- The dashboard card decides automatically when there is none; before the morning check it
+  is marked provisional and "Refresh" looks again; once today is locked it shows the version.
 
 **Changing it from a chat, with approval.** When the athlete explicitly asks in a chat
-("update my plan", "save that ride as my next session"), the coach calls the
-`propose_next_session_change` tool. That only stores a **pending** row in
-`next_session_proposals`; nothing the athlete sees changes yet.
+("update my plan", "save that ride as my next session", "move the run to Friday"), the coach
+calls `propose_next_session_change` (the next training day) or `plan_session` (a date; a swap is
+two calls). Both only store a **pending** row in `next_session_proposals` (with its `day`,
+migration 019); nothing the athlete sees changes yet. **Apply pins it to that day**
+(`availability` "planned"), applying every day of that chat turn together, then re-plans: the
+7-day plan, the workouts, today's locked plan and the next session all follow. On 2026-12-02 a
+chat request to push the 2x10 version saved a pin directly and dropped the gym "at the athlete's
+request", which they never made; pins now always go through Apply, at full dose (readiness is
+applied on the day), and only for the session the athlete named.
 
 - Telegram shows Apply / Discard buttons under the reply; the dashboard chat shows a
   card with the same buttons (`POST /api/next-session/proposals/{id}/apply|discard`).
-- Apply overwrites the stored decision and marks it `next_session_source = 'athlete'`.
-  The dashboard card, the morning briefing, Strava notes and the chat then all use it,
-  and the coach keeps an athlete-chosen session unless readiness is red or a HIGH
-  injury finding makes it unsafe.
-- Apply is refused when a newer activity was logged since (the coach has decided
-  afresh), when the proposal is over 24 h old, or when it was already resolved.
+- Apply is refused when the proposal is over 24 h old, its day is past, or it was already
+  resolved.
 - Only live chat turns get the tool (they pass a `turn_id` into the graph state). The
   briefing and the automatic decisions never can. Local only mode has no tools, so it
   tells the athlete to switch it off to save a change.
+
+### 4.5b The morning: one decision, one message (`core/today.py`, `telegram_bot.py`)
+
+Before 2026-12-02 one day's session reached the athlete in five versions within a few hours
+(the briefing's plan line, the coach's own trim, the workout messages, a re-plan after the
+check-in, a chat change), because each step wrote the session again and sent a message. Now:
+
+- **Check-in first.** From `BRIEFING_TIME` the check-in goes out as soon as last night's data
+  is in (the athlete is up and the watch synced), or 30 min before the cutoff at the latest -
+  then with a line asking to open Garmin Connect so the watch syncs. The athlete can say ill,
+  unwell (a bit off) or very tired after a rough night before anything is decided (§4.11).
+- **One decision** (`today.decide()`): once the night is in and the check-in answered, or at
+  `BRIEFING_CUTOFF` (08:00). Today's sessions are day 1 of the 7-day plan (code: the real data
+  and the plan towards the goals) with that morning's readiness applied in the text (amber: one
+  rep fewer / ~20% fewer minutes / gym ~20% lighter; red: easy). Stored as version 1 in
+  `state/today/<date>.json`.
+- **One message:** the facts, "Today" with each workout's steps and a Push / Skip button per
+  workout (`tp:` buttons; the athlete keeps pushing by hand), and the coach's why.
+- **Locked for the day.** `schedule.build()` keeps today's locked sessions word for word, so
+  the workouts, the dashboard, `/week`, the next session and the coach's context all name the
+  same session. It changes only on a real event (`today.check()`, run after every sync, every
+  10 min by the bot, and after a check-in answer, session feedback or an applied change):
+  readiness WORSE than at the lock, or today's availability changed (sick, limited, an applied
+  pin). Then today is laid out again; only if the sessions really differ the version goes up,
+  `history` says why, the morning message is **edited in place** and one short line says what
+  changed (with "tap Update" when a pushed workout changed). Better numbers later in the day
+  change nothing.
 
 ### 4.6 Training plan and focus (`core/plan.py`, `core/focus.py`, `core/gym.py`)
 
@@ -449,8 +482,16 @@ every sync.
   session) and listed in `dropped`. Nothing is doubled up.
 - **The last week in the window is laid out in full,** so its long sessions still find
   the weekend; only 7 days are shown.
-- **Day 1 follows readiness:** red means nothing hard and at most 45 min; amber notes
-  "trim ~20% + warm-up test" on the hard session. Running limits turn quality runs easy.
+- **Day 1 follows readiness, in the text itself:** red means nothing hard and at most 45 min;
+  amber takes one rep off the main set of the hard session (`amber_text`, the biggest "N x M"
+  block, never below the type's floor: VO2 3, tempo/hills 1, others 2) - pinned sessions
+  included - and writes ~20% fewer minutes into an easy session (`amber_easy_text`); heavy legs
+  gym gets "~20% lighter". The note says exactly what changed ("3x10 -> 2x10"). Running limits
+  turn quality runs easy. Later days are never trimmed by today's readiness.
+- **Return to training** (`periodization.return_status`, rule 6 of the coach, now in code):
+  after a short break (3-6 days off) day 1 has no intervals; after a longer break or an illness
+  it is easy and at most 60 min.
+- **Today's locked plan** (§4.5b) is kept as it is once the morning check made it.
 - **Targets:** watts from the training FTP, heart rates from the last run's HR zones, the
   measured thresholds (§4.6d: Zone 2 up to just under LT1, easy runs under the run LT1,
   quality runs sub-threshold at 94-97% of LTHR with 1-min jogs, plus a pace from critical
@@ -529,8 +570,8 @@ lands where it is worth most and moves with the plan when a recovery week moves:
 Each session of a plan day becomes a structured workout in Intervals.icu's workout-builder
 text, and goes onto the Intervals.icu calendar **only when the athlete taps Push**.
 
-- **When:** every morning after the briefing and check-in, the bot sends today's workouts,
-  one message each with **Push to Intervals** / **Skip**. `/workout [date]` and the
+- **When:** in the morning message (§4.5b), each of today's workouts with **Push** / **Skip**.
+  `/workout [date]` and the
   dashboard's `WorkoutCard` (`GET /api/workouts`, `POST /api/workouts/{day}/{kind}/{push|skip|remove}`)
   show the same workouts with the same buttons.
 - **Text:** rides use % of FTP (Intervals' own FTP setting) with cadence cues; runs use
@@ -567,10 +608,11 @@ text, and goes onto the Intervals.icu calendar **only when the athlete taps Push
   The steps carry no fuel cues of their own, and the durability test's carbs/h come from the same rule.
   The Strava note's plan comparison (§4.7) gets the steps without this line (`nutrition.without_fuel`):
   the note is public and the grams come from body weight.
-- **Readiness and time:** amber drops one rep of the main set of a hard session and adds the
-  warm-up test; an easy session (long run, endurance ride) is ~20% shorter, to the nearest
-  5 min, with the warm-up test - the same session the "next session" decision names (coach
-  rule 11). A "max N min" day shortens the warm-up and cool-down first, then drops reps.
+- **Readiness and time:** readiness comes with the session from the plan (`adjust`, day 1
+  only): the plan's text already has one rep fewer or ~20% fewer minutes, so the workout is
+  built as written (minutes from the text, the name too) plus the warm-up test - pinned
+  sessions included, whose trimmed text goes to the converter. A "max N min" day shortens the
+  warm-up and cool-down first, then drops reps.
 - **Push timing:** a workout reaches Intervals.icu only after the morning check of its day.
   Push for a later day (or for today before the check) **queues** it; the briefing job runs
   `morning_sync()` after the re-decided next session and sends the queued workouts, built with
@@ -682,15 +724,16 @@ service flow chart, busy hours, per-component token table, and the latest calls.
   and Gemini cost page (§4.9). Reachable remotely through Tailscale. A minimal legacy
   chat page is still at `/classic`.
 - **Telegram:**
-  - **Morning briefing** from `BRIEFING_TIME`, once last night's data is in (10:00 at the
-    latest, §4.3): syncs first, re-checks the next session with last night's sleep/HRV, then
-    computed facts plus that shared decision.
+  - **The morning** (§4.5b): from `BRIEFING_TIME` the check-in, then one message once last
+    night's data is in and the check-in answered (`BRIEFING_CUTOFF`, 08:00, at the latest):
+    facts, today's workouts with Push buttons, the coach's why - edited in place if the day
+    changes.
   - **Chat** (with 3 h conversation memory), `/twin`, `/kom` (the KOM agent), `/claude`, `/gemini`, `/local`, `/strava`, `/briefing`,
     `/week` (the 7-day plan, §4.6b), `/workout` (structured workouts with Push to
-    Intervals.icu, §4.6c, also sent every morning after the check-in), `/gym` (log lifts,
+    Intervals.icu, §4.6c; today's are in the morning message), `/gym` (log lifts,
     §4.11), `/sync`, `/reset`.
   - **Feedback** (§4.11): RPE and legs after each hard, long or gym session (checked every
-    10 min, not between 22:00 and 07:00), and a check-in (body, motivation) after the briefing.
+    10 min, not between 22:00 and 07:00), and the morning check-in before the day is decided.
   - Only user ids listed in `TELEGRAM_ALLOWED_USER_IDS` get answers.
 
 ### 4.11 FTP, feedback and availability (`core/metrics.py`, `core/feedback.py`, `core/availability.py`)
@@ -704,13 +747,18 @@ service flow chart, busy hours, per-component token table, and the latest calls.
   and race planner; the Intervals.icu workouts scale their % targets to it (Intervals reads %
   of its own set FTP); and `metrics.ftp_history()` applies the same rule to every past ride, so
   progression and the progress check judge each ride against the FTP of that day.
-- **Morning check-in** (migration 018): body (fresh / normal / sore / very sore / a bit off /
-  ill), the night (good / ok / poor), life stress (low / normal / high: work, family) and
-  motivation. It is a short Hooper-style well-being check, four taps after the briefing.
-  - "A bit off" is the athlete's half of the illness early warning (§4.3).
+- **Morning check-in** (migrations 018, 019): body (fresh / normal / sore / very sore / very
+  tired after a rough night / unwell (a bit off) / ill), the night (good / ok / poor), life
+  stress (low / normal / high: work, family) and motivation. It is a short Hooper-style
+  well-being check, four taps, sent BEFORE the day is decided (§4.5b).
+  - "Ill" saves a sick day: no training, and the day is decided right away.
+  - "Unwell" is the athlete's half of the illness early warning (§4.3).
+  - "Very tired (rough night)" saves the night as poor and is a recovery signal of its own:
+    amber, red together with another one (HRV below normal, poor nights...).
   - A poor night together with high stress trims the day; either one alone is context for the
     coach only.
-  - Any amber answer re-plans.
+  - An answer after the decision can only make the day easier: today's plan is re-checked and
+    the morning message edited if it changed.
 - **Feedback** (tables `session_feedback`, `daily_checkin`, migration 016 - kept apart
   from `activities.rpe/feel`, which Intervals.icu overwrites): Telegram buttons only,
   so no number comes from a model. RPE and legs are asked after **hard, long and gym
@@ -904,7 +952,7 @@ still fits; the athlete approves each change.
 | `.env.example` | The names of every environment variable (DB URLs, Intervals.icu, Garmin, Gemini, Ollama, Withings, Strava, Telegram, optional settings) with no values | The template for the real `.env`; documents what must be configured |
 | `.gitignore` | Excludes secrets, tokens, `logs/`, `state/`, `venv/`, `web/node_modules`, `web/dist` | Keeps credentials and runtime data out of GitHub |
 | `ARCHITECTURE.md` | This document | The map of the system |
-| `tests/` | pytest suite (205 tests): the 7-day plan (spacing, adapting, two sessions on one day, readiness, availability, tests, long-run growth, compliance), readiness/target/injury rules, the morning wait for last night's data, the midday log, the twice-weekly resting HR, the weekly review (menu, validation, apply once, expiry), the dated comeback ramp, the plan-relative form lines and strain-gated monotony, workout text, queued pushes after the morning check and the pinned-session checker, the gym log, progression levels, the progress check, durability, the aerobic Build gate and the FTP rule, workout fueling, impact load, the Strava facts line, the illness early warning and the check-in, the test calendar and the thresholds (DFA-alpha1, LT1, Zone 2, critical speed), daily carbs, the low-energy check, goals, the adjustment review and the device check. Everything the code would read is patched in - no database, files or APIs | Changing one rule can't quietly break another; run before every commit |
+| `tests/` | pytest suite (232 tests): the 7-day plan (spacing, adapting, two sessions on one day, readiness, availability, tests, long-run growth, compliance), readiness/target/injury rules, the morning wait for last night's data, today's locked plan (decided once, changed only by worse readiness or availability, the message version) and the readiness trim written into the plan's text, the midday log, the twice-weekly resting HR, the weekly review (menu, validation, apply once, expiry), the dated comeback ramp, the plan-relative form lines and strain-gated monotony, workout text, queued pushes after the morning check and the pinned-session checker, the gym log, progression levels, the progress check, durability, the aerobic Build gate and the FTP rule, workout fueling, impact load, the Strava facts line, the illness early warning and the check-in, the test calendar and the thresholds (DFA-alpha1, LT1, Zone 2, critical speed), daily carbs, the low-energy check, goals, the adjustment review and the device check. Everything the code would read is patched in - no database, files or APIs | Changing one rule can't quietly break another; run before every commit |
 | `requirements-dev.txt` | pytest | Test runner only |
 | `requirements.txt` | Pinned Python dependencies (FastAPI, LangGraph/LangChain, Ollama + Gemini bindings, psycopg2, python-telegram-bot…) | Makes the `venv` reproducible |
 | `app.py` | The FastAPI app: serves the React dashboard and PWA files, the `/classic` chat page, `/chat` SSE streaming and `/sync-data`; includes the `/api` router and the login (`core/web_auth.py`) | The main web process and the target of the 30-min sync cron |
@@ -945,7 +993,7 @@ still fits; the athlete approves each change.
 | `injury_checks.py` | Deterministic risk checks (load, intensity distribution, recovery, drift, biomechanics, subjective, running) against personal baselines, plus text/Markdown renderers | Injury agent, coach tool, dashboard card, readiness input |
 | `feedback.py` | Session RPE/legs and the morning check-in: what to ask, saving taps, readiness signals, coach context | The athlete's own voice in readiness and the plan |
 | `availability.py` | `state/availability.json`: days off / limited days / planned sessions as exact dates, self-expiring into history; day status, unavailable days, last illness, coach context | Plans around sickness, travel and busy days, and resumes by itself |
-| `next_session.py` | Decides, stores and reads the one shared next-session decision; `refresh()` re-decides a stale one (24 h without an activity, every morning) | Keeps Strava, the dashboard, the briefing and chat consistent, and never lets a skipped session sit there |
+| `next_session.py` | The one shared next-session decision: the session from the plan in code, the coach's why; `refresh()` re-decides a stale one (24 h without an activity, every morning, the plan's session changed); chat changes as proposals that Apply pins to their day | Keeps Strava, the dashboard, the briefing and chat consistent, and never lets a skipped session sit there |
 | `periodization.py` | Adaptive phase engine: replays closed weeks (completed/partial/missed), rolling Base→Build gate, CTL-drop step-back, form/HRV-timed deloads, CTL-based targets, projection; `hrv_trend()` and the graded `return_status()` | Decides what phase each week is and why, and how to come back after days off |
 | `plan.py` | Session classification (endurance/SST/VO2/run/weights; runs as quality/long/easy), planned vs done per week, plan summary for prompts (with the 7-day plan) | The plan card and the coach's view of "what's left this week" |
 | `progression.py` | Progression levels: dose ladders per quality type, the replay of sessions done (interval detection, HR zones, compliance, RPE), the next dose | Sizes every quality session from what was actually done |
@@ -971,14 +1019,15 @@ still fits; the athlete approves each change.
 | `usage.py` | Aggregates `api_calls` for `/api/usage`: totals, timeline, cost projection, components, flows, busy hours, recent calls | Feeds the dashboard's System page |
 | `chat.py` | Shared front-end helpers: `ask_supervisor` (async/sync), SSE `stream_reply`, `run_sync`, agent display names | The web UI, Telegram and timers talk to the graph the same way |
 | `history.py` | Conversation memory: the last 6 messages, the format the supervisor sees | Makes follow-up questions work |
-| `briefing.py` | The morning briefing: computed facts (readiness, HRV, load vs plan, warnings, race countdown) plus the shared next-session decision, re-checked that morning | The daily Telegram message |
+| `briefing.py` | The morning message: computed facts (readiness, HRV, load vs plan, warnings, race countdown) plus "Today": the locked plan as workouts, with the coach's why | The one daily Telegram message |
+| `today.py` | Today's plan, decided once at the morning check and locked (`state/today/<date>.json`); `check()` changes it only on worse readiness or an availability change, with a version and a reason | Every channel shows the same session all day (§4.5b) |
 | `strava.py` | A minimal Strava client: token refresh, list/get/update activities, scope check | Used by name sync and coach notes |
 | `workouts.py` | Turns a plan day's sessions into Intervals.icu workout text (power % FTP, HR zones, reps trimmed for amber / short days) and pushes, updates or removes them on the Intervals.icu calendar | Workouts on the watch / Zwift with one tap, never without it |
 | `weekly_review.py` | The weekly review: facts from code, a summary and up to 3 proposals from a fixed menu by the AI, applied only on the athlete's tap, §4.17 | The plan itself gets a weekly second look, with the athlete deciding |
 | `resting_hr.py` | Sets the Intervals.icu resting HR to the watch's 7-day median on Mondays and Thursdays, §4.3 | HR-based loads (and form) stop being re-scored daily |
 | `testing.py` | The test calendar: FTP test at the end of a recovery week, CS test as the first quality run after it, by the long-term plan (§4.6d) | Tests land where they are worth most and move with the plan |
 | `thresholds.py` | LT1 from DFA-alpha1 (chest-strap RR data), Zone 2 from it, critical speed from a CS test; `state/thresholds.json` (§4.6d) | Zones from the athlete's own physiology, not fixed % of FTP |
-| `schedule.py` | The rolling 7-day plan: lays out what's left of the week's session mix around availability, readiness and the hard/easy rules, with concrete targets | One day-by-day plan for the coach, dashboard and Telegram; adapts after every sync |
+| `schedule.py` | The rolling 7-day plan: lays out what's left of the week's session mix around availability, readiness (written into day 1's text), return to training and the hard/easy rules, with concrete targets; keeps today's locked plan | One day-by-day plan for the coach, dashboard and Telegram; adapts after every sync |
 | `strava_notes.py` | Builds, merges and posts Strava coach notes for every activity type (facts + a funny Gemini comment: planned vs done and the training benefit), with privacy rules and `#nocoach` | The public coach voice on Strava |
 | `notify.py` | Sends a plain Telegram message from scripts and timers | Alerts from the health check, sync check and name sync |
 | `telegram_format.py` | Markdown → Telegram HTML conversion, splitting long messages | Correct formatting of bot messages |
@@ -1034,6 +1083,7 @@ still fits; the athlete approves each change.
 | `015_garmin_health.sql` | Garmin health columns on `daily_metrics` (sleep stages/timing, HRV status and baseline, stress, Body Battery, respiration, SpO2, daily activity, Fitness Age, `garmin_payload`) |
 | `016_athlete_feedback.sql` | `session_feedback` (RPE, legs per activity) and `daily_checkin` (body, motivation per day), readable by `coach_reader` |
 | `018_checkin_sleep_stress.sql` | `daily_checkin`: `sleep` and `stress` answers, body option `off` ("a bit off") |
+| `019_morning_lock.sql` | `daily_checkin`: body option `tired` (very tired after a rough night); `next_session_proposals.day` / `note`: a chat change is a session for a day, pinned on Apply |
 | `017_gym_sets.sql` | `gym_sets`: logged lifts (exercise, kg, reps, sets) per day, linked to that day's gym activity |
 
 ### `deploy/`: systemd units (copied to `/etc/systemd/system/`)
@@ -1094,7 +1144,7 @@ still fits; the athlete approves each change.
 | `.env` | Real secrets and settings (see `.env.example`) |
 | `credentials.json`, `token.json` | Google Calendar OAuth (life agent) |
 | `state/strava_tokens.json`, `state/withings_tokens.json` | OAuth tokens written by the auth scripts and refreshed by the app |
-| `state/` | `telegram_bot.pickle` (chat memory, previews, settings), `intervals_health.json` (last API state), `garmin_token.json` (the current 24 h Garmin token, chmod 600), `availability.json` (days off / limited days, §4.11), `plan_today.json` (today's sessions, kept once training starts, §4.6b), `readiness_morning.json` (the morning verdict that holds for the day, §4.3), `readiness_log.jsonl` (morning vs 13:00 verdict, §4.3), `resting_hr_set.json` (the resting HR last set in Intervals.icu, §4.3), `goals.json` + `goals_status.json` (§4.14), `energy.json` (§4.13), `markers.jsonl` + `adjustments.jsonl` + `reviews/` (§4.15), `workouts/<date>.json` (workouts pushed to Intervals.icu, §4.6c), `workouts/pinned.json` (pinned sessions converted to steps), `health_alerts.json` (open problems of the hourly health check), `thresholds.json` + `dfa_windows.json` (LT1 / critical speed and the per-activity DFA-alpha1 windows, §4.6d), `backup_nas.json` (last copy to the NAS), `daily_metrics_health_before_garmin.csv` (the Intervals.icu health values replaced by Garmin on 2026-10-25) |
+| `state/` | `telegram_bot.pickle` (chat memory, previews, settings), `intervals_health.json` (last API state), `garmin_token.json` (the current 24 h Garmin token, chmod 600), `availability.json` (days off / limited days, §4.11), `plan_today.json` (today's sessions, kept once training starts, §4.6b), `today/<date>.json` (today's locked plan, its versions and the Telegram message showing it, §4.5b), `readiness_morning.json` (the morning verdict that holds for the day, §4.3), `readiness_log.jsonl` (morning vs 13:00 verdict, §4.3), `resting_hr_set.json` (the resting HR last set in Intervals.icu, §4.3), `goals.json` + `goals_status.json` (§4.14), `energy.json` (§4.13), `markers.jsonl` + `adjustments.jsonl` + `reviews/` (§4.15), `workouts/<date>.json` (workouts pushed to Intervals.icu, §4.6c), `workouts/pinned.json` (pinned sessions converted to steps), `health_alerts.json` (open problems of the hourly health check), `thresholds.json` + `dfa_windows.json` (LT1 / critical speed and the per-activity DFA-alpha1 windows, §4.6d), `backup_nas.json` (last copy to the NAS), `daily_metrics_health_before_garmin.csv` (the Intervals.icu health values replaced by Garmin on 2026-10-25) |
 | `logs/` | Rotating logs for each process, plus `sync-cron.log` |
 | `venv/` | The Python virtualenv |
 | `/var/backups/ai-coach/` | Encrypted nightly backups (`db-*.dump.enc`, `state-*.tar.gz.enc`), coach-only (0600) |

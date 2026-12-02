@@ -25,7 +25,7 @@ from telegram.ext import (
     Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, PicklePersistence, filters,
 )
 
-from core.briefing import build_briefing
+from core.briefing import build_briefing_facts, morning_message
 from core.api_log import trigger
 from core.claude_agent import FALLBACK_NOTE, configured as claude_configured
 from core.chat import AGENT_DISPLAY_NAMES, ALWAYS_CLAUDE_NODES, CLAUDE_AGENT_NODES, SYNC_WINDOW_DAYS, ask_supervisor, new_turn_id, run_sync, turn_proposal
@@ -33,11 +33,12 @@ from core.history import MAX_HISTORY_MESSAGES
 from core.schedule import build as build_schedule, markdown as schedule_markdown
 from core.telegram_format import md_to_telegram_html, split_message
 from core.db import load_env
-from core import availability, feedback, resting_hr, strava, workouts
-from core.readiness import freeze_morning, log_midday, morning_verdict, night_data
+from core import availability, feedback, resting_hr, strava, today as today_plan, workouts
+from core.overview import clear_cache
+from core.readiness import freeze_morning, log_midday, night_data
 from core.next_session import (
-    ProposalError, apply_proposal, discard_proposal, latest_decision, replan as replan_next_session, session_line,
-    why_line,
+    ProposalError, apply_proposal, discard_proposal, latest_decision, refresh as refresh_next_session,
+    replan as replan_next_session, session_line, why_line,
 )
 from core.strava_notes import build_note, find_noteable, load_activity, publish_note, require_write_scope, strava_url
 from logging_config import setup_logging
@@ -61,9 +62,11 @@ ALLOWED_IDS: set[int] = set()
 LOCAL_TZ = ZoneInfo("Europe/Bratislava")
 DEFAULT_BRIEFING_TIME = "07:00"
 BRIEFING_SYNC_DAYS = 3
-# The morning check waits for last night's data (core/readiness.night_data): from BRIEFING_TIME it
-# syncs every BRIEFING_RETRY_MINUTES and decides once the data is in, or at BRIEFING_CUTOFF anyway.
-BRIEFING_CUTOFF = dtime(10, 0)
+# The morning (core/today.py): from BRIEFING_TIME the check-in, then ONE decision once last night's
+# data (core/readiness.night_data: sleep + HRV) is in and the check-in answered, or at
+# BRIEFING_CUTOFF anyway (08:00 since 2026-12-02, the athlete's choice; .env BRIEFING_CUTOFF).
+DEFAULT_BRIEFING_CUTOFF = "08:00"
+BRIEFING_CUTOFF = dtime(8, 0)       # set from .env in main()
 BRIEFING_RETRY_MINUTES = 15
 MIDDAY_LOG_TIME = dtime(13, 0)
 WEEKLY_REVIEW_TIME = dtime(19, 0)   # Sundays (core/weekly_review.py)
@@ -446,45 +449,121 @@ async def on_strava_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                   disable_web_page_preview=True)
 
 
-# --- Scheduled morning briefing ---
-# (Activities are synced every 30 min by the host cron hitting /sync-data; the bot sends nothing for them.)
+# --- The morning: check-in first, then ONE decision and ONE message (core/today.py) ---
+# (Activities are synced every 30 min by the host cron hitting /sync-data.)
+# From BRIEFING_TIME the bot syncs every BRIEFING_RETRY_MINUTES. The check-in goes out as soon as
+# last night's data is in (the athlete is up and the watch synced) or CHECKIN_MINUTES before the
+# cutoff at the latest - then with a "sync your watch" line if the night is still missing. The
+# day is decided when the night is in AND the check-in is answered, or at BRIEFING_CUTOFF with
+# whatever is there. Then one message: the facts, today's workouts with Push buttons and the
+# coach's why. Afterwards the plan changes only on a real event (core/today.check: worse
+# readiness, today's availability): the message is edited in place and one short line says what
+# changed. Nothing is sent when nothing changed.
+
+CHECKIN_MINUTES = 30
+TODAY_CHECK_MINUTES = 10
+MORNING_LOCK = asyncio.Lock()   # the job and a check-in answer must not both send the message
+
+
+def today_buttons(day: dict) -> InlineKeyboardMarkup | None:
+    """Push / Skip / Update per workout of the day, under the morning message."""
+    rows = []
+    for w in day.get("workouts", []):
+        if w.get("done"):
+            continue
+        cb = lambda action, w=w: f"tp:{action}:{day['date']}:{w['kind']}"
+        short = w["title"]
+        if not w.get("in_plan", True):
+            if w["status"] == "pushed":
+                rows.append([InlineKeyboardButton(f"🗑 Remove {short}", callback_data=cb("remove"))])
+        elif w["status"] == "queued":
+            rows.append([InlineKeyboardButton(f"✖ Cancel {short}", callback_data=cb("skip"))])
+        elif w["status"] == "pushed":
+            if w.get("changed"):
+                rows.append([InlineKeyboardButton(f"⬆️ Update {short}", callback_data=cb("push"))])
+        else:
+            row = [InlineKeyboardButton(f"⬆️ Push {short}", callback_data=cb("push"))]
+            if w["status"] != "skipped":
+                row.append(InlineKeyboardButton("✖ Skip", callback_data=cb("skip")))
+            rows.append(row)
+    return InlineKeyboardMarkup(rows) if rows else None
+
+
+async def _render_today(chat_data: dict) -> tuple[str, InlineKeyboardMarkup | None, dict | None]:
+    """(markdown, buttons, locked plan) of the morning message as it stands now. The facts are the
+    morning's (kept from when it was sent); the sessions are today's locked plan."""
+    today = _local_today()
+    kept = chat_data.get("today_facts") or {}
+    facts = kept.get("facts") if kept.get("date") == today.isoformat() else None
+    if not facts:
+        with trigger("briefing"):
+            facts = await asyncio.to_thread(build_briefing_facts)
+        chat_data["today_facts"] = {"date": today.isoformat(), "facts": facts}
+    plan = await asyncio.to_thread(today_plan.load)
+    day = await asyncio.to_thread(workouts.for_day, today)
+    return morning_message(facts, plan, day), today_buttons(day), plan
+
+
+async def _send_or_edit(bot, chat_id: int, text: str, markup, message_id: int | None = None):
+    """Sends (or edits) one HTML message, plain text if Telegram rejects the formatting."""
+    for html_first in (True, False):
+        body = md_to_telegram_html(text) if html_first else text
+        mode = ParseMode.HTML if html_first else None
+        try:
+            if message_id:
+                return await bot.edit_message_text(body, chat_id=chat_id, message_id=message_id, parse_mode=mode,
+                                                   reply_markup=markup, disable_web_page_preview=True)
+            return await bot.send_message(chat_id, body, parse_mode=mode, reply_markup=markup,
+                                          disable_web_page_preview=True)
+        except BadRequest as e:
+            if "not modified" in str(e).lower():
+                return None
+            if not html_first:
+                raise
+            logger.warning(f"Telegram rejected HTML formatting ({e}); trying plain text.")
+
 
 async def deliver_briefing(bot, chat_id: int, chat_data: dict, synced: bool = False, force: bool = False):
-    """Syncs, builds the briefing and sends it - and adds it to the chat history, so the
-    athlete can reply with follow-ups ("why rest today?"). force=True (the scheduled check)
-    fixes the morning verdict even if last night's data isn't complete; a manual /briefing
-    only fixes it once the data is in."""
+    """The morning message. force=True (the scheduled check, or the check-in finishing) fixes the
+    morning verdict and locks today's plan even if last night's data isn't complete; a manual
+    /briefing only does once the data is in - before that it is a preview."""
     stop = asyncio.Event()
     typing = asyncio.create_task(keep_typing(bot, chat_id, stop))
     try:
-        if not synced:
-            try:
-                await run_sync(BRIEFING_SYNC_DAYS)  # last night's HRV + yesterday's sessions
-            except Exception as e:
-                logger.warning(f"Pre-briefing sync failed, using stored data: {e}")
-        morning = None
-        try:   # the morning verdict holds for the day (core/readiness.py)
-            morning = await asyncio.to_thread(freeze_morning, None, force)
-        except Exception:
-            logger.error("Storing the morning readiness failed", exc_info=True)
-        text = await build_briefing()
-        if morning and morning.get("missing"):
-            text += ("\n\n_Decided at the " + f"{BRIEFING_CUTOFF:%H:%M}" + " cutoff without "
-                     + ", ".join(morning["missing"]) + "._")
-        elif not morning:
-            text += "\n\n_Last night's data isn't complete yet: this is a preview. The day's decision comes once it's in._"
-        await send_markdown_to(bot, chat_id, text)
+        async with MORNING_LOCK:
+            if force and (p := await asyncio.to_thread(today_plan.load)) and p.get("message"):
+                return   # already sent today
+            if not synced:
+                try:
+                    await run_sync(BRIEFING_SYNC_DAYS)  # last night's HRV + yesterday's sessions
+                except Exception as e:
+                    logger.warning(f"Pre-briefing sync failed, using stored data: {e}")
+            clear_cache()
+            morning = None
+            try:   # the morning verdict holds for the day (core/readiness.py)
+                morning = await asyncio.to_thread(freeze_morning, None, force)
+            except Exception:
+                logger.error("Storing the morning readiness failed", exc_info=True)
+            if morning:
+                await asyncio.to_thread(today_plan.decide, None, morning)
+                try:   # the next session's why, for today's sessions
+                    await asyncio.to_thread(refresh_next_session, True)
+                except Exception:
+                    logger.error("Morning next-session refresh failed", exc_info=True)
+                try:   # queued / changed workouts go to Intervals.icu now, after the morning check
+                    await asyncio.to_thread(workouts.morning_sync, _local_today())
+                except Exception:
+                    logger.error("Morning workout sync failed", exc_info=True)
+            chat_data.pop("today_facts", None)       # fresh facts for a new message
+            text, markup, plan = await _render_today(chat_data)
+            msg = await _send_or_edit(bot, chat_id, text, markup)
+            if plan and msg:
+                await asyncio.to_thread(today_plan.set_message, chat_id, msg.message_id, plan["version"])
         get_history(chat_data)  # resets the thread first if it went idle
         remember_turn(chat_data, "(morning briefing)", "ai_coach", text)
-        logger.info(f"Briefing sent to {chat_id}.")
-        await send_checkin(bot, chat_id)
-        try:   # queued / changed workouts go to Intervals.icu now, after the morning check
-            sent = morning and await asyncio.to_thread(workouts.morning_sync, _local_today())
-            if sent:
-                await bot.send_message(chat_id, "\n".join(sent))
-        except Exception:
-            logger.error("Morning workout sync failed", exc_info=True)
-        await send_workouts(bot, chat_id, on_day=_local_today(), only_open=True)
+        logger.info(f"Briefing sent to {chat_id}" + (f" (today's plan v{plan['version']})." if plan else " (preview)."))
+        if not await asyncio.to_thread(feedback.checkin_asked, _local_today()):
+            await send_checkin(bot, chat_id)
     except Exception as e:
         logger.error("Briefing failed", exc_info=True)
         await bot.send_message(chat_id, f"❌ Morning briefing failed: {e}")
@@ -493,12 +572,52 @@ async def deliver_briefing(bot, chat_id: int, chat_data: dict, synced: bool = Fa
         await typing
 
 
+async def sync_today_message(bot, chat_data: dict) -> bool:
+    """When today's plan changed since its message was sent: edit the message in place and say
+    in one line what changed. Returns True if it did."""
+    plan = await asyncio.to_thread(today_plan.message_behind)
+    if not plan:
+        return False
+    m = plan["message"]
+    text, markup, plan = await _render_today(chat_data)
+    try:
+        await _send_or_edit(bot, m["chat_id"], text, markup, m["message_id"])
+        message_id = m["message_id"]
+    except BadRequest as e:     # too old to edit, deleted...: send it again
+        logger.warning(f"Editing the morning message failed ({e}); sending it again.")
+        message_id = (await _send_or_edit(bot, m["chat_id"], text, markup)).message_id
+    await asyncio.to_thread(today_plan.set_message, m["chat_id"], message_id, plan["version"])
+    last = plan["history"][-1]
+    day = await asyncio.to_thread(workouts.for_day, _local_today())
+    now = ", ".join(f"{w['name'].replace(' (AI coach)', '')}"
+                    + (f" {w['moving_time_sec'] // 60} min" if w.get("moving_time_sec") else "")
+                    for w in day["workouts"] if w.get("in_plan", True) and not w.get("done")) or "rest"
+    changed = [w for w in day["workouts"] if w.get("changed")]
+    await bot.send_message(
+        m["chat_id"], f"🔄 Today's plan changed - {last['reason']}.\nNow: {now}."
+        + ("\nTap Update on the morning message to send it to your watch." if changed else "")
+        + "\n(The morning message is updated.)", reply_to_message_id=message_id)
+    logger.info(f"Today's plan message updated to v{plan['version']}.")
+    return True
+
+
+async def job_today_check(context: ContextTypes.DEFAULT_TYPE):
+    """Every TODAY_CHECK_MINUTES: today's locked plan against what may change it (core/today.check -
+    the app also runs it after every sync), and the morning message brought up to date."""
+    try:
+        await asyncio.to_thread(today_plan.check)
+        await sync_today_message(context.bot, context.chat_data)
+    except Exception:
+        logger.error("Checking today's plan failed", exc_info=True)
+
+
 async def job_briefing(context: ContextTypes.DEFAULT_TYPE):
-    """From BRIEFING_TIME: sync, and send the briefing once last night's data is in (or at the
-    cutoff); otherwise check again in BRIEFING_RETRY_MINUTES."""
+    """From BRIEFING_TIME: sync; send the check-in once the night is in (or CHECKIN_MINUTES before
+    the cutoff); decide and send the morning message once the night is in and the check-in is
+    answered, or at the cutoff; otherwise check again in BRIEFING_RETRY_MINUTES."""
     chat_id = context.job.chat_id
-    if await asyncio.to_thread(morning_verdict):
-        return   # already decided today (a /briefing once the data was in)
+    if (p := await asyncio.to_thread(today_plan.load)) and p.get("message"):
+        return   # already decided and sent today
     try:
         await run_sync(BRIEFING_SYNC_DAYS)
     except Exception as e:
@@ -508,11 +627,17 @@ async def job_briefing(context: ContextTypes.DEFAULT_TYPE):
     except Exception:
         logger.error("Checking last night's data failed - deciding now", exc_info=True)
         night = {"ready": True, "missing": []}
+    today = _local_today()
     now = datetime.now(LOCAL_TZ)
-    if night["ready"] or now.time() >= BRIEFING_CUTOFF:
+    checkin_at = (datetime.combine(today, BRIEFING_CUTOFF) - timedelta(minutes=CHECKIN_MINUTES)).time()
+    if not await asyncio.to_thread(feedback.checkin_asked, today) and (night["ready"] or now.time() >= checkin_at):
+        await send_checkin(context.bot, chat_id, None if night["ready"] else night["missing"])
+    checked_in = await asyncio.to_thread(feedback.checkin_complete, today)
+    if (night["ready"] and checked_in) or now.time() >= BRIEFING_CUTOFF:
         await deliver_briefing(context.bot, chat_id, context.chat_data, synced=True, force=True)
         return
-    logger.info(f"Briefing waits for: {', '.join(night['missing'])}; next check in {BRIEFING_RETRY_MINUTES} min.")
+    waits = ([] if night["ready"] else night["missing"]) + ([] if checked_in else ["your check-in"])
+    logger.info(f"Morning waits for: {', '.join(waits)}; next check in {BRIEFING_RETRY_MINUTES} min.")
     context.job_queue.run_once(job_briefing, BRIEFING_RETRY_MINUTES * 60, chat_id=chat_id,
                                name=f"briefing-retry-{chat_id}")
 
@@ -552,10 +677,10 @@ def legs_buttons(eid: str) -> InlineKeyboardMarkup:
 
 
 def body_buttons(day: str) -> InlineKeyboardMarkup:
-    labels = {**feedback.BODY, "ill": "🤒 Ill"}
-    keys = list(labels)
-    return InlineKeyboardMarkup([[InlineKeyboardButton(labels[k], callback_data=f"fb:body:{day}:{k}") for k in keys[:4]],
-                                 [InlineKeyboardButton(labels[k], callback_data=f"fb:body:{day}:{k}") for k in keys[4:]]])
+    labels = {**feedback.BODY, "tired": "😴 Very tired (rough night)", "off": "🤧 Unwell", "ill": "🤒 Ill"}
+    b = lambda k: InlineKeyboardButton(labels[k], callback_data=f"fb:body:{day}:{k}")
+    return InlineKeyboardMarkup([[b(k) for k in ("fresh", "normal", "sore", "very_sore")],
+                                 [b("tired")], [b("off"), b("ill")]])
 
 
 def sleep_buttons(day: str) -> InlineKeyboardMarkup:
@@ -573,7 +698,9 @@ def motivation_buttons(day: str) -> InlineKeyboardMarkup:
                                   for key, label in feedback.MOTIVATION.items()]])
 
 
-async def send_checkin(bot, chat_id: int):
+async def send_checkin(bot, chat_id: int, night_missing: list[str] | None = None):
+    """The morning check-in - before the day is decided, so the answers shape it. `night_missing`:
+    last night's watch data isn't in yet - ask to sync it in the same message."""
     day = _local_today()
     if await asyncio.to_thread(feedback.today_checkin, day):
         return
@@ -581,7 +708,9 @@ async def send_checkin(bot, chat_id: int):
     start = datetime.combine(day - timedelta(days=1), dtime(0), LOCAL_TZ)
     yesterday = await asyncio.to_thread(feedback.checkin_sessions, start, start + timedelta(days=1))
     after = (" after yesterday's " + ", ".join(f"{a['name']} ({a['type']})" for a in yesterday)) if yesterday else ""
-    await bot.send_message(chat_id, f"☀️ Quick check-in - how does your body feel this morning{after}?",
+    watch = (f"\n\n⌚ Last night isn't in Garmin yet ({', '.join(night_missing)}) - open Garmin Connect so the watch "
+             f"syncs. Today's plan comes once it's in, {BRIEFING_CUTOFF:%H:%M} at the latest.") if night_missing else ""
+    await bot.send_message(chat_id, f"☀️ Morning check-in - how do you feel this morning{after}?{watch}",
                            reply_markup=body_buttons(day.isoformat()))
 
 
@@ -599,14 +728,36 @@ async def job_session_feedback(context: ContextTypes.DEFAULT_TYPE):
         logger.info(f"Asked for feedback on {a['external_id']}.")
 
 
-async def replan_and_send(bot, chat_id: int, reason: str):
-    """Your answer changed things: recompute the week and the next session, and send it."""
+async def replan_and_send(bot, chat_id: int, chat_data: dict, reason: str):
+    """Your answer changed things: recompute the week, today's plan and the next session. Today's
+    morning message is edited if today changed; otherwise one line only if the next session did."""
+    before = await asyncio.to_thread(latest_decision)
     await asyncio.to_thread(replan_next_session)
+    if await sync_today_message(bot, chat_data):
+        return
     d = await asyncio.to_thread(latest_decision)
-    if d:
+    if d and (not before or session_line(before["decision"]) != session_line(d["decision"])):
         why = why_line(d["decision"])
         await send_markdown_to(bot, chat_id, f"🔄 {reason} - next session updated:\n**{session_line(d['decision'])}**"
                                + (f"\n_{why}_" if why else ""))
+
+
+async def after_checkin(bot, chat_id: int, chat_data: dict, ill: bool = False):
+    """The check-in is done. Before the decision: decide now if the night is in (or the athlete is
+    ill, or it's past the cutoff), else the morning job decides once it is. After it: a late answer
+    can only make the day easier - the plan is re-checked and the message edited if it changed."""
+    today = _local_today()
+    if not (p := await asyncio.to_thread(today_plan.load)) or not p.get("message"):
+        night = await asyncio.to_thread(night_data)
+        if ill or night["ready"] or datetime.now(LOCAL_TZ).time() >= BRIEFING_CUTOFF:
+            await deliver_briefing(bot, chat_id, chat_data, force=True)
+        else:
+            await bot.send_message(chat_id, "Thanks! Today's plan comes as soon as last night's watch data is in "
+                                             f"({BRIEFING_CUTOFF:%H:%M} at the latest).")
+        return
+    _, amber = await asyncio.to_thread(feedback.signals, today)
+    if ill or amber:
+        await replan_and_send(bot, chat_id, chat_data, "Taking your check-in into account")
 
 
 async def on_feedback_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -630,7 +781,8 @@ async def on_feedback_button(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 await context.bot.send_message(chat_id, GYM_HINT)
             _, amber = await asyncio.to_thread(feedback.signals)
             if any("last hard session" in r for r in amber):
-                await replan_and_send(context.bot, chat_id, "That session took more out of you than planned")
+                await replan_and_send(context.bot, chat_id, context.chat_data,
+                                      "That session took more out of you than planned")
         elif step == "body":
             day = date.fromisoformat(key)
             await asyncio.to_thread(feedback.save_checkin, day, body=value)
@@ -639,7 +791,11 @@ async def on_feedback_button(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 await query.edit_message_text(
                     f"🤒 Noted - ill today ({day:%a %d %b}), no training. Get well! If it lasts longer, just tell me "
                     "(e.g. \"sick for 3 days\") and I'll keep the dates; normal training resumes by itself after them.")
-                await replan_and_send(context.bot, chat_id, "You're ill today")
+                await after_checkin(context.bot, chat_id, context.chat_data, ill=True)
+            elif value == "tired":   # a rough night: the sleep answer is given
+                await asyncio.to_thread(feedback.save_checkin, day, sleep="poor")
+                await query.edit_message_text(f"Body: {feedback.BODY[value].lower()} ✓ - life stress right now "
+                                              "(work, family)?", reply_markup=stress_buttons(key))
             else:
                 await query.edit_message_text(f"Body: {feedback.BODY[value].lower()} ✓ - how did you sleep?",
                                               reply_markup=sleep_buttons(key))
@@ -659,9 +815,7 @@ async def on_feedback_button(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 f"Body: {feedback.BODY.get(c['body'], '?').lower()}, sleep: {feedback.SLEEP.get(c['sleep'], '?').lower()}, "
                 f"stress: {feedback.STRESS.get(c['stress'], '?').lower()}, motivation: "
                 f"{feedback.MOTIVATION[value].lower()} ✓ Thanks!")
-            _, amber = await asyncio.to_thread(feedback.signals, day)
-            if amber:
-                await replan_and_send(context.bot, chat_id, "Taking your check-in into account")
+            await after_checkin(context.bot, chat_id, context.chat_data)
     except Exception as e:
         logger.error("Feedback button failed", exc_info=True)
         await context.bot.send_message(chat_id, f"❌ Couldn't save that: {e}")
@@ -865,6 +1019,33 @@ async def on_workout_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         pass
 
 
+async def on_today_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Push / Skip / Update / Remove under the morning message: acts, then redraws the message."""
+    query = update.callback_query
+    if not await button_allowed(update):
+        return
+    _, action, day, kind = query.data.split(":", 3)
+    await query.answer({"push": "Sending to Intervals.icu...", "remove": "Removing...", "skip": "Skipped."}.get(action))
+    note = None
+    try:
+        await asyncio.to_thread(workouts.act, day, kind, action)
+    except workouts.WorkoutError as e:
+        note = f"⚠️ {e}"
+    except Exception as e:
+        logger.error("Workout button failed", exc_info=True)
+        note = f"❌ Failed: {e}"
+    logger.info(f"Workout {kind} {day}: {action} from the morning message.")
+    if day != _local_today().isoformat():
+        return
+    text, markup, _ = await _render_today(context.chat_data)
+    try:
+        await _send_or_edit(context.bot, query.message.chat_id, text, markup, query.message.message_id)
+    except BadRequest as e:
+        logger.warning(f"Redrawing the morning message failed: {e}")
+    if note:
+        await context.bot.send_message(query.message.chat_id, note)
+
+
 async def cmd_briefing(update: Update, context: ContextTypes.DEFAULT_TYPE):
     logger.info("Briefing requested via /briefing.")
     await deliver_briefing(context.bot, update.effective_chat.id, context.chat_data)
@@ -926,12 +1107,16 @@ def main():
     application.add_handler(CommandHandler("workout", cmd_workout, filters=allowed))
     application.add_handler(CommandHandler("gym", cmd_gym, filters=allowed))
     application.add_handler(CallbackQueryHandler(on_workout_button, pattern=r"^wo:"))
+    application.add_handler(CallbackQueryHandler(on_today_button, pattern=r"^tp:"))
     application.add_handler(MessageHandler(allowed & filters.TEXT & ~filters.COMMAND, on_message))
     application.add_handler(MessageHandler(~allowed, on_unauthorized))
     application.add_error_handler(on_error)
 
     hh, mm = (int(x) for x in (env.get("BRIEFING_TIME") or DEFAULT_BRIEFING_TIME).split(":"))
     briefing_at = dtime(hh, mm, tzinfo=LOCAL_TZ)
+    global BRIEFING_CUTOFF
+    ch, cm = (int(x) for x in (env.get("BRIEFING_CUTOFF") or DEFAULT_BRIEFING_CUTOFF).split(":"))
+    BRIEFING_CUTOFF = max(dtime(ch, cm), dtime(hh, mm))
     application.job_queue.run_daily(job_midday_log, MIDDAY_LOG_TIME.replace(tzinfo=LOCAL_TZ), name="readiness-midday-log")
     for chat_id in allowed_ids:  # private chat id == user id
         application.job_queue.run_daily(job_briefing, briefing_at, chat_id=chat_id, name=f"briefing-{chat_id}")
@@ -939,12 +1124,15 @@ def main():
                                         chat_id=chat_id, name=f"weekly-review-{chat_id}")
         # a restart during the morning wait picks the check up again (the daily job won't re-fire)
         now = datetime.now(LOCAL_TZ).time().replace(tzinfo=None)
-        if dtime(hh, mm) <= now < dtime(12, 0) and not morning_verdict():
+        if dtime(hh, mm) <= now < dtime(12, 0) and not (today_plan.load() or {}).get("message"):
             application.job_queue.run_once(job_briefing, 60, chat_id=chat_id, name=f"briefing-retry-{chat_id}")
+        application.job_queue.run_repeating(job_today_check, TODAY_CHECK_MINUTES * 60, first=120,
+                                            chat_id=chat_id, name=f"today-check-{chat_id}")
         application.job_queue.run_repeating(job_session_feedback, FEEDBACK_EVERY_MINUTES * 60, first=60,
                                             chat_id=chat_id, name=f"feedback-{chat_id}")
-    logger.info(f"Briefing scheduled daily from {briefing_at:%H:%M} {LOCAL_TZ.key} once last night's data is in "
-                f"(cutoff {BRIEFING_CUTOFF:%H:%M}); readiness logged at {MIDDAY_LOG_TIME:%H:%M}; "
+    logger.info(f"Morning check daily from {briefing_at:%H:%M} {LOCAL_TZ.key}: check-in, then today's plan once "
+                f"last night's data is in and the check-in answered (cutoff {BRIEFING_CUTOFF:%H:%M}); today's plan "
+                f"re-checked every {TODAY_CHECK_MINUTES} min; readiness logged at {MIDDAY_LOG_TIME:%H:%M}; "
                 f"session feedback checked every {FEEDBACK_EVERY_MINUTES} min.")
 
     logger.info(f"Starting Telegram bot for {len(allowed_ids)} allowed user(s)...")

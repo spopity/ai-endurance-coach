@@ -190,7 +190,10 @@ function workoutDay() {
 }
 
 function nextSession(): NextSession {
-  return { readiness: readiness(), decision: state.decision };
+  return {
+    readiness: readiness(), decision: state.decision,
+    plan: { provisional: false, date: iso(TODAY), version: 1, decided_at: `${iso(TODAY)}T07:40`, changed: false },
+  };
 }
 
 function activity(id: string) {

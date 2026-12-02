@@ -108,3 +108,18 @@ def test_real_spike_is_flagged():
     assert out and out[0]["severity"] == "caution"
     out = spikes([run(TODAY - timedelta(days=10), 10), run(TODAY - timedelta(days=1), 21)])
     assert out and out[0]["severity"] == "high"
+
+
+def test_very_tired_after_a_rough_night_trims_the_day_and_counts_towards_red(monkeypatch):
+    """The morning check-in's "very tired (rough night)" (2026-12-02): amber on its own, red with
+    another recovery signal - and the poor night isn't counted a second time."""
+    from core import feedback
+    monkeypatch.setattr(feedback.availability, "day_status", lambda *a, **k: None)
+    monkeypatch.setattr(feedback, "recent_sessions", lambda n=5: [])
+    monkeypatch.setattr(feedback, "today_checkin", lambda d=None: {"body": "tired", "sleep": "poor",
+                                                                   "stress": "high", "motivation": "low"})
+    red, amber = feedback.signals()
+    assert red == [] and amber == ["very tired after a rough night"]
+    assert verdict(0, None, subjective=(red, amber))[0] == "amber"
+    hrv_below = {"status": "below", "avg7": 44, "baseline": 50}
+    assert verdict(0, hrv_below, subjective=(red, amber))[0] == "red"

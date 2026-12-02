@@ -20,8 +20,11 @@ Rules for the layout (the dual-sport week in core/focus.py):
   not the day after yesterday's hard session,
 - heavy legs gym goes on a hard day, after the quality session,
 - the long ride and long run prefer the weekend and need a day with enough time,
-- day 1 follows readiness: red -> nothing hard; amber -> the hard session is trimmed ~20% with
-  the warm-up test; running limits (core/readiness.running_limit) turn quality runs easy.
+- day 1 follows readiness: red -> nothing hard; amber -> the hard session loses one rep of its
+  main set (amber_text, pinned sessions included) with the warm-up test, easy sessions are ~20%
+  shorter (core/workouts.py), gym ~20% lighter; running limits (core/readiness.running_limit)
+  turn quality runs easy. The trim is written into the session's text, so the plan, the briefing,
+  the workout on Intervals.icu and the coach all show the same dose.
 
 Sessions get concrete targets from the training FTP, the heart-rate zones of the last run and
 the measured thresholds (core/thresholds.py: Zone 2 up to just under LT1, easy runs under the run
@@ -224,6 +227,64 @@ def _days(start: date, avail: dict, n: int = DAYS) -> list[dict]:
                     "off": kind in availability.NO_TRAINING, "pin": pin and pin["session"],
                     "sessions": []})
     return out
+
+
+# --- amber readiness, written into the session's text ---
+# One rep fewer in the main set (as core/workouts._interval_session did on its own before), for
+# the plan's quality sessions and for pinned ones alike: "Threshold 3x10 min ..., 5 min easy
+# between (~65 min)" -> "Threshold 2x10 min ..., 5 min easy between (~50 min)". The main set is
+# the biggest "N x M" block of the text (not the strides), and a type never drops below its floor.
+REPS_RE = re.compile(r"(\d+)\s*[x×]\s*(\d+)\s*(min|s)\b")
+SESSION_TOTAL_RE = re.compile(r"~(\d+) min\b")
+BETWEEN_RE = re.compile(r"(\d+) min (?:easy|jog)(?: recover(?:y|ies))? between")
+AMBER_HARD_NOTE = "amber readiness: one rep fewer ({change}), start with the warm-up test"
+AMBER_HARD_NOTE_KEPT = "amber readiness: start with the warm-up test (already the shortest main set)"
+AMBER_EASY_NOTE = "amber readiness: ~20% shorter, start with the warm-up test"
+AMBER_GYM_NOTE = "amber readiness: same lifts, ~20% lighter weights"
+
+
+def _min_reps(text: str) -> int:
+    low = text.lower()
+    if "vo2" in low:
+        return 3
+    return 1 if re.search(r"tempo|hill", low) else 2
+
+
+def amber_text(detail: str) -> tuple[str, str | None]:
+    """(text, change like "3x10 -> 2x10") - the main set one rep shorter for amber readiness; the
+    text unchanged (and None) when there is no "N x M" main set or it is already at its floor."""
+    hits = list(REPS_RE.finditer(detail or ""))
+    if not hits:
+        return detail, None
+    m = max(hits, key=lambda h: int(h.group(1)) * int(h.group(2)) * (60 if h.group(3) == "min" else 1))
+    reps, on, unit = int(m.group(1)), int(m.group(2)), m.group(3)
+    if reps - 1 < _min_reps(detail):
+        return detail, None
+    text = f"{detail[:m.start()]}{reps - 1}x{on} {unit}{detail[m.end():]}"
+    on_min = on if unit == "min" else on / 60
+    rec = BETWEEN_RE.search(detail)
+    off_min = int(rec.group(1)) if rec else on_min if "equal easy recoveries" in detail else 0
+    total = SESSION_TOTAL_RE.search(text)
+    if total:
+        new_total = 5 * round((int(total.group(1)) - on_min - off_min) / 5)
+        text = text[:total.start()] + f"~{int(new_total)} min" + text[total.end():]
+    unit_short = "" if unit == "min" else unit
+    return text, f"{reps}x{on}{unit_short} -> {reps - 1}x{on}{unit_short}"
+
+
+MINUTES_RE = re.compile(r"(\d+)(?:-(\d+))? min\b")
+AMBER_EASY_TRIM = 0.8
+
+
+def amber_easy_text(detail: str) -> tuple[str, str | None]:
+    """(text, change like "60-75 min -> 55 min") - an easy session ~20% shorter for amber
+    readiness: its first duration becomes one number, which core/workouts.py builds as written."""
+    m = MINUTES_RE.search(detail or "")
+    if not m:
+        return detail, None
+    lo, hi = int(m.group(1)), int(m.group(2) or m.group(1))
+    mins = max(20, 5 * round((lo + hi) / 2 * AMBER_EASY_TRIM / 5))
+    return f"{detail[:m.start()]}{mins} min{detail[m.end():]}", f"{m.group(0)} -> {mins} min"
 
 
 def _fits(kind: str, day: dict) -> bool:
@@ -686,6 +747,12 @@ def _save_today_plan(today: date, sessions: list[str]):
         logger.warning(f"Could not keep today's plan: {e}")
 
 
+def kinds_left(today: date, planned: list[str]) -> list[str]:
+    """The kinds of `planned` (today's sessions) not done yet today."""
+    monday = today - timedelta(days=today.weekday())
+    return _still_today(planned, [d for d in _done(monday, today) if d["day"] == today])
+
+
 def _still_today(planned: list[str], done_today: list[dict]) -> list[str]:
     """The sessions planned for today that aren't done yet. A done session takes the planned one
     of its sport (an easy ride instead of the VO2max still counts as today's ride); after any
@@ -701,8 +768,47 @@ def _still_today(planned: list[str], done_today: list[dict]) -> list[str]:
     return left
 
 
-def build(today: date | None = None, readiness: dict | None = None) -> dict:
-    """The next 7 days. `readiness` (core/readiness) shapes day 1; fetched when not given."""
+def _lock(today: date) -> dict | None:
+    """Today's locked plan (core/today.py), once the morning check made it."""
+    try:
+        from core import today as today_plan   # lazy: core.today imports this module
+        return today_plan.load(today)
+    except Exception as e:
+        logger.warning(f"Today's locked plan unreadable: {e}")
+        return None
+
+
+# --- return to training (core/periodization.return_status), applied to day 1 in code ---
+# After a break or an illness the next session is easy (the coach's rule 6, now in the plan itself
+# so the session the athlete gets doesn't depend on the model reading it).
+EASY_RETURN = {"break", "long_break", "easing_back_in", "after_illness"}
+RETURN_MAX_MINUTES = 60
+
+
+def _return_status(today: date) -> dict:
+    def compute():
+        from core.db import get_connection
+        from core.periodization import return_status, training_days
+        avail = availability.context(today)
+        sick = next((e for e in avail["entries"] if e["kind"] == "sick" and today.isoformat() in e["dates"]), None)
+        conn = get_connection()
+        try:
+            days = training_days(conn, today - timedelta(days=60))
+        finally:
+            conn.close()
+        return return_status(days, today, date.fromisoformat(sick["until"]) if sick else None,
+                             date.fromisoformat(avail["illness_ended"]) if avail.get("illness_ended") else None)
+    try:
+        return cached(f"return_status_{today}", 300, compute)
+    except Exception as e:
+        logger.warning(f"Return to training unavailable: {e}")
+        return {}
+
+
+def build(today: date | None = None, readiness: dict | None = None, use_lock: bool = True) -> dict:
+    """The next 7 days. `readiness` (core/readiness) shapes day 1; fetched when not given.
+    Today's locked plan (core/today.py) is kept as it is unless use_lock=False (the lock itself
+    is made from that)."""
     today = today or _today()
     if readiness is None:
         try:
@@ -720,7 +826,12 @@ def build(today: date | None = None, readiness: dict | None = None) -> dict:
     done_today = [d for d in done_week if d["day"] == today]
     trained_today = any(d["kind"] in ENDURANCE for d in done_today)
     # Training has started today: today keeps what was planned for it and isn't re-laid out.
-    planned_today = _load_today_plan(today) if done_today else None
+    lock = _lock(today) if use_lock else None
+    if lock is not None:
+        # The morning decision holds: today keeps its sessions (minus what's done) and its text.
+        planned_today = [x["kind"] for x in lock["sessions"] if x["kind"] in SPORT]
+    else:
+        planned_today = _load_today_plan(today) if done_today else None
     keep_today = _still_today(planned_today, done_today) if planned_today is not None else None
     if keep_today is not None and availability.day_status(today, avail) and \
             availability.day_status(today, avail)["kind"] in availability.NO_TRAINING:
@@ -742,6 +853,8 @@ def build(today: date | None = None, readiness: dict | None = None) -> dict:
         # Today is fixed: off for the layout (nothing new goes on it), its sessions count for the week.
         frozen = days[0]
         frozen.update(sessions=list(keep_today), off=True, frozen=True)
+        if lock is not None and lock.get("max_minutes"):   # e.g. red: at most 45 min, kept with the lock
+            frozen["max_minutes"] = lock["max_minutes"]
         if any(d["kind"] in HARD for d in done_today) or any(k in HARD for k in keep_today):
             hard_before.add(today)
     first = next((d for d in days if not d["off"]), None)
@@ -750,6 +863,13 @@ def build(today: date | None = None, readiness: dict | None = None) -> dict:
         # Red: day 1 is a short easy session or rest - nothing hard, nothing long.
         first["max_minutes"] = min(first["max_minutes"] or 45, 45)
         first["status"] = first["status"] if first["status"] != "available" else "red readiness"
+    back = _return_status(today) if first else {}
+    stage = back.get("stage")
+    if first and stage in EASY_RETURN | {"short_break"} and not first["pin"]:
+        # Back after a break or an illness: day 1 easy (and short, unless it's a short break).
+        no_hard.add(first["date"])
+        if stage in EASY_RETURN:
+            first["max_minutes"] = min(first["max_minutes"] or RETURN_MAX_MINUTES, RETURN_MAX_MINUTES)
 
     # Pinned sessions take their day first (and a pinned hard one counts for the spacing).
     for day in days:
@@ -796,6 +916,10 @@ def build(today: date | None = None, readiness: dict | None = None) -> dict:
     elif days and days[0]["date"] == today and not done_today:
         _save_today_plan(today, list(days[0]["sessions"]))
 
+    locked = {x["kind"]: x for x in lock["sessions"]} if lock and frozen else {}
+    return_note = {"short_break": "back after a few days off: endurance first, intervals from the next session",
+                   **{k: "easing back in: easy Zone 1-2, shorter (return to training)" for k in EASY_RETURN}
+                   }.get(stage) if first and not first["pin"] else None
     out_days, seen = [], set()
     for day in days[:DAYS]:
         monday = day["date"] - timedelta(days=day["date"].weekday())
@@ -809,22 +933,40 @@ def build(today: date | None = None, readiness: dict | None = None) -> dict:
             first_ride = k == "ride" and (monday, "ride") not in seen
             first_run = k == "run" and (monday, "run") not in seen
             seen |= {(monday, k)}
+            if day is frozen and k in locked:      # the morning's locked session, word for word
+                x = locked[k]
+                sessions.append({"kind": k, "sport": SPORT[k], "title": x["title"], "detail": x["detail"],
+                                 "hard": k in HARD, "key": k in KEY_WEIGHT, "pinned": bool(x.get("pinned")),
+                                 "note": x.get("note"), "adjust": x.get("adjust")})
+                continue
             detail = day["pin"] if pinned else describe(k, info, t, day, first_ride, first_run, run_limit,
-                                                        easy_only=day is first and level != "green")
-            note = None
-            if day is first and k in HARD and SPORT[k] != "gym" and level == "amber":
-                note = "amber readiness: trim it ~20% and start with the warm-up test"
-            elif day is first and SPORT[k] != "gym" and level == "amber" and not pinned:
-                note = "amber readiness: ~20% shorter, start with the warm-up test"
+                                                        easy_only=day is first and (level != "green"
+                                                                                    or stage in EASY_RETURN))
+            note = adjust = None
+            if day is first and level == "amber" and SPORT[k] != "gym":
+                if k in HARD:            # pinned too: the trim goes into the text the workout is built from
+                    detail, change = amber_text(detail)
+                    note = AMBER_HARD_NOTE.format(change=change) if change else AMBER_HARD_NOTE_KEPT
+                    adjust = "amber"
+                elif not pinned:         # ~20% shorter, written into the text the workout is built from
+                    detail, change = amber_easy_text(detail)
+                    note = (f"amber readiness: ~20% shorter ({change}), start with the warm-up test" if change
+                            else AMBER_EASY_NOTE)
+                    adjust = "amber"
+            elif day is first and level == "amber" and k == "gym_legs":
+                note, adjust = AMBER_GYM_NOTE, "amber"
             if day is first and level == "red" and not pinned:
                 note = "red readiness: keep it easy and short, or rest"
             if day is frozen and level == "red":
                 note = "red readiness: keep it easy and short, or rest"
             elif day is frozen and level == "amber" and k in HARD:
                 note = "amber readiness: keep it ~20% lighter"
+            if day is first and return_note and SPORT[k] != "gym" and not note:
+                note = return_note
             title = "Gym - light full body" if k == "gym_legs" and info.get("deload") else TITLES[k]
             sessions.append({"kind": k, "sport": SPORT[k], "title": title, "detail": detail,
-                             "hard": k in HARD, "key": k in KEY_WEIGHT, "pinned": pinned, "note": note})
+                             "hard": k in HARD, "key": k in KEY_WEIGHT, "pinned": pinned, "note": note,
+                             "adjust": adjust})
         out_days.append({
             "date": day["date"].isoformat(), "weekday": WEEKDAY[day["date"].weekday()],
             "status": day["status"], "max_minutes": day["max_minutes"],
@@ -836,6 +978,8 @@ def build(today: date | None = None, readiness: dict | None = None) -> dict:
         "focus": get_focus()["mode"],
         "readiness": level,
         "running_limit": run_limit,
+        "locked": bool(lock),
+        "return_to_training": stage,
         "done_today": [f"{TITLES[d['kind']]} ({d['name']})" for d in done_today],
         "planned_done": [{"date": d["day"].isoformat(), "session": TITLES[d["kind"]], "compliance": d["compliance"]}
                          for d in done_week if d.get("compliance") is not None],

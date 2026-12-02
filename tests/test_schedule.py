@@ -88,6 +88,26 @@ def test_amber_notes_the_hard_session(week):
     assert "warm-up test" in first_hard["note"]
 
 
+def test_amber_trims_the_plan_text_on_day_one_only(week):
+    plan = week(readiness={"level": "amber"})
+    d1 = plan["days"][0]["sessions"]
+    q = next(s for s in d1 if s["kind"] in ("bike_q", "run_q"))
+    assert q["adjust"] == "amber" and "one rep fewer" in q["note"]
+    later = [s for d in plan["days"][1:] for s in d["sessions"]]
+    assert all(not s.get("adjust") and not s["note"] for s in later)   # tomorrow isn't trimmed by today
+
+
+def test_amber_trims_a_pinned_session_like_the_plan(week):
+    """2026-12-02: the pinned 3x10 stayed 3x10 on the watch while the coach said 2x10."""
+    pin = "Bike quality: Threshold 3x10 min at 267-295 W, 5 min easy between (~65 min), warm-up test first"
+    plan = week(entries=[entry("planned", [MONDAY], session=pin)], readiness={"level": "amber"})
+    s = next(s for s in plan["days"][0]["sessions"] if s["kind"] == "bike_q")
+    assert s["pinned"] and "2x10 min" in s["detail"] and "(~50 min)" in s["detail"]
+    assert s["note"] == "amber readiness: one rep fewer (3x10 -> 2x10), start with the warm-up test"
+    green = week(entries=[entry("planned", [MONDAY], session=pin)])
+    assert next(s for s in green["days"][0]["sessions"] if s["kind"] == "bike_q")["detail"] == pin
+
+
 def test_running_limit_turns_quality_runs_easy(week):
     plan = week(readiness={"level": "green", "running": {"limit": "no_hard_run"}})
     assert "run_q" not in all_kinds(plan)

@@ -1,7 +1,14 @@
 """
-The head coach's "next session" decision after a new activity - made once (all coach
-rules, readiness and the injury check apply) and stored on the activity, so the
-Strava note, the dashboard and the chat all point to the same session.
+The "next session" after a new activity - stored on the activity, so the dashboard, the
+briefing and the chat all point to the same session.
+
+Since 2026-12-02 the session itself comes from code (code_session): the next day with training
+in the 7-day plan (core/schedule.py) - today's locked plan (core/today.py) while it has sessions
+left. Readiness, return to training, availability and pinned sessions are already applied there.
+The head coach (all its rules, readiness, the injury check) only writes the one-line WHY; it can
+no longer re-word, trim or replace the session, which is what made the same day's session read
+"3x10" in one message and "2x10" in the next. When the plan's session changes (a new lock
+version, a pin applied), refresh() decides again.
 
 Only the most recent activity gets one: once something newer is logged, the old
 "next session" is history and nobody should repeat it. Without a new activity the
@@ -16,7 +23,7 @@ replaced when they tap Apply in Telegram or on the dashboard (apply_proposal).
 """
 import logging
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from core.db import get_connection
 from core.overview import query
@@ -27,27 +34,14 @@ logger = logging.getLogger("AI_COACH_V1.next_session")
 
 MAX_AGE_HOURS = 24        # re-decided after this long without a new activity
 MORNING_MIN_AGE_HOURS = 8  # the morning re-check leaves a decision made since last evening alone
-REDECIDE_AFTER_HOURS = 12  # an activity this old gets the "re-decide" prompt
 RECENT_ACTIVITY_HOURS = 36  # a Strava note still gets a next session for an activity this old
 
-DECIDE_PROMPT = (
-    'Decide my NEXT training session after my {type} "{name}" on {day} (activity {external_id}). '
-    "Take it from day 1 of `week_ahead` (the rolling 7-day plan) unless readiness or my feedback says otherwise. "
-    "Follow all your rules, including readiness, `availability` and the injury check. " + "{answer}"
-)
-REDECIDE_PROMPT = (
-    'Re-decide my NEXT training session now. My last training was my {type} "{name}" on {day} '
-    "(activity {external_id}), {ago}. Use today's data: last night's sleep and HRV, readiness, my feedback "
-    "(`athlete_feedback`), `availability` (never plan training on a day I can't train; stay within max_minutes on "
-    "a limited day; a planned entry on the next training day is that day's session), `return_to_training`, and the sessions still to do this week "
-    "(`current_training_block.sessions_remaining`, `days_left_this_week`) - `week_ahead` already lays them out, take day 1 from it. If `next_session_decided` is still there, keep it unless something justifies a change. "
-    "Follow all your rules. " + "{answer}"
-)
-ANSWER_FORMAT = (
-    "Answer in exactly two short lines and nothing else:\n"
-    "Session: <sport, duration and intensity/targets - watts for rides, HR or feel for runs - or rest>\n"
-    "Why: <one short reason>\n"
-    "Say 'next session', never 'tomorrow' or a weekday."
+WHY_PROMPT = (
+    "My next session is set by my training plan - laid out in code from my data, readiness, availability and the "
+    "plan towards my goals: \"{line}\". In ONE short sentence, say why this is the right next session now (readiness, "
+    "last night, my feedback, the week's plan, my goals). Do not change, trim, add to or replace the session, and "
+    "don't repeat it. Only if a safety rule clearly forbids it (illness, a HIGH injury flag), say that instead. "
+    "Answer exactly one line:\nWhy: <reason>"
 )
 
 
@@ -74,9 +68,29 @@ def _stored(external_id: str) -> str | None:
     return rows[0]["next_session"] if rows else None
 
 
+def code_session(now: datetime | None = None) -> dict | None:
+    """The next session from the 7-day plan: {date, line, today, provisional, sessions} - today's
+    sessions while any are left (the morning's locked plan), else the next day with training."""
+    from core.schedule import _today, build   # lazy: core.schedule imports a lot
+    from core import today as today_plan
+    plan = build()
+    day = next((d for d in plan["days"] if d["sessions"]), None)
+    if not day:
+        return {"date": None, "line": "Rest - no training in the next 7 days (see availability)", "today": False,
+                "provisional": False, "sessions": []}
+    is_today = day["date"] == _today().isoformat()
+    line = " + ".join(f"{s['title']}: {s['detail']}" + (f" ({s['note']})" if s.get("note") else "")
+                      for s in day["sessions"])
+    if not is_today:
+        line = f"{day['weekday']} {day['date'][8:]}.{day['date'][5:7]}. - {line}"
+    return {"date": day["date"], "line": line, "today": is_today, "sessions": day["sessions"],
+            "provisional": not (is_today and today_plan.load() is not None)}
+
+
 def get_or_decide(a: dict, require_recent: bool = True, redo: bool = False) -> str | None:
     """The stored decision for activity `a`, deciding it now if needed (always, with `redo`).
     None when `a` isn't the latest activity (or the coach couldn't be reached).
+    The session line comes from code (code_session); the coach adds the why.
     The dashboard passes require_recent=False: after rest days the latest activity is old, but
     the athlete still wants a next session. Blocking - call via asyncio.to_thread."""
     if not is_current(a, require_recent):
@@ -85,27 +99,23 @@ def get_or_decide(a: dict, require_recent: bool = True, redo: bool = False) -> s
     if stored:
         return stored
     from core.chat import ask_supervisor_sync  # lazy: core.chat imports the whole agent graph
+    from core import today as today_plan
 
-    age = datetime.now(timezone.utc) - a["start_time"]
-    fields = dict(type=a["type"], name=a["name"], day=a["start_time"].date().isoformat(),
-                  external_id=a["external_id"], answer=ANSWER_FORMAT)
-    if age > timedelta(hours=REDECIDE_AFTER_HOURS):
-        days = age.days
-        ago = f"{days} day{'s' if days != 1 else ''} ago" if days else f"{age.seconds // 3600} hours ago"
-        prompt = REDECIDE_PROMPT.format(ago=ago, **fields)
-    else:
-        prompt = DECIDE_PROMPT.format(**fields)
+    nxt = code_session()
+    prompt = WHY_PROMPT.format(line=nxt["line"])
     if gym := gym_focus(a["type"], a["name"]):
-        prompt += f"\nThat gym session: {gym}."
+        prompt += f"\nMy last session, {a['type']} \"{a['name']}\": {gym}."
     try:
         with trigger("next_session"):
-            _, text = ask_supervisor_sync(prompt, agent="ai_coach")
+            _, answer = ask_supervisor_sync(prompt, agent="ai_coach")
+        why = why_line(answer) or " ".join(answer.split())
     except Exception as e:
-        logger.error(f"Next-session decision for {a['external_id']} failed: {e}", exc_info=True)
-        return None
-    text = text.strip()
-    if not text:
-        return None
+        logger.error(f"Next-session reason for {a['external_id']} failed: {e}", exc_info=True)
+        why = None
+    if not why:   # the session stands without the coach: say what shaped it
+        notes = [s["note"] for s in nxt["sessions"] if s.get("note")]
+        why = notes[0] if notes else "Next in your 7-day plan."
+    text = f"Session: {nxt['line']}\nWhy: {why}"
     conn = get_connection()
     try:
         with conn.cursor() as cur:
@@ -119,6 +129,8 @@ def get_or_decide(a: dict, require_recent: bool = True, redo: bool = False) -> s
     finally:
         conn.close()
     logger.info(f"Next session decided after {a['external_id']}: {text!r}")
+    if nxt["today"]:
+        today_plan.set_why(why)
     return _stored(a["external_id"]) or text
 
 
@@ -141,14 +153,20 @@ def invalidate():
 
 
 def replan() -> str | None:
-    """After the athlete's situation changed (availability, check-in): recompute the week's plan
-    (targets shrink for days off) and decide the next session again. Blocking."""
+    """After the athlete's situation changed (availability, check-in, an applied change):
+    recompute the week's plan (targets shrink for days off), re-check today's locked plan
+    (core/today.check) and decide the next session again. Blocking."""
     from core.periodization import update_plan  # lazy: only needed here
     conn = get_connection()
     try:
         update_plan(conn)
     finally:
         conn.close()
+    try:   # today's locked plan first (an event today may change it), then the next session from it
+        from core import today as today_plan
+        today_plan.check()
+    except Exception as e:
+        logger.error(f"Re-checking today's plan failed: {e}", exc_info=True)
     invalidate()
     return refresh()
 
@@ -165,8 +183,15 @@ def refresh(morning: bool = False) -> str | None:
     if a["next_session"] and a["next_session_at"]:
         age = datetime.now(timezone.utc) - a["next_session_at"]
         limit = MAX_AGE_HOURS if not morning or a["next_session_source"] == "athlete" else MORNING_MIN_AGE_HOURS
-        if age < timedelta(hours=limit):
+        try:
+            same = session_line(a["next_session"]) == code_session()["line"]
+        except Exception as e:
+            logger.warning(f"Plan unavailable for the next-session check: {e}")
+            same = True
+        if age < timedelta(hours=limit) and same:
             return None
+        if not same:
+            logger.info(f"The plan's next session changed since {a['next_session_at']:%H:%M} - re-deciding.")
     logger.info(f"Next session stale after {a['external_id']} - re-deciding{' (morning)' if morning else ''}.")
     return get_or_decide(a, require_recent=False, redo=True)
 
@@ -207,44 +232,67 @@ def why_line(decision: str) -> str | None:
 
 
 # --- Changes agreed in chat: propose, then the athlete applies or discards ---
+# A change is a session for a DAY (moved, swapped or replaced). The coach only proposes it; Apply
+# pins it to that day (core/availability.py "planned"), so the 7-day plan, the workouts, today's
+# locked plan (core/today.check) and the next session all follow it - nothing else ever writes
+# a session. A swap is two proposals of one chat turn, applied together.
 
 PROPOSAL_MAX_AGE_HOURS = 24
 
 
 class ProposalError(Exception):
-    """A proposal that can't be applied (gone, already resolved, or overtaken by a new activity)."""
+    """A proposal that can't be applied (gone, already resolved, too old, or a day in the past)."""
 
 
-def propose(turn_id: str, session: str, why: str = "") -> dict:
-    """Stores a pending change to the next session. Changes nothing the athlete sees until
-    apply_proposal(). Older pending proposals are discarded - only the latest one counts."""
-    a = latest_activity()
-    if not a:
-        raise ProposalError("There is no activity yet, so there is no next session to change.")
+def _local_today():
+    from core.today import local_today
+    return local_today()
+
+
+def propose(turn_id: str, session: str, why: str = "", day=None, note: str = "") -> dict:
+    """Stores a pending session for `day` (default: the next training day). Changes nothing the
+    athlete sees until apply_proposal(). Pending proposals of earlier turns are discarded - only
+    the latest conversation's change counts; one turn may propose several days (a swap)."""
+    if day is not None and day < _local_today():
+        raise ProposalError(f"{day} is in the past.")
     conn = get_connection()
     try:
         with conn.cursor() as cur:
             cur.execute("UPDATE next_session_proposals SET status = 'discarded', resolved_at = now() "
-                        "WHERE status = 'pending';")
+                        "WHERE status = 'pending' AND turn_id <> %s;", (turn_id,))
+            cur.execute("UPDATE next_session_proposals SET status = 'discarded', resolved_at = now() "
+                        "WHERE status = 'pending' AND turn_id = %s AND day IS NOT DISTINCT FROM %s;", (turn_id, day))
+            a = latest_activity()
             cur.execute("""
-                INSERT INTO next_session_proposals (turn_id, after_activity_id, session, why)
-                VALUES (%s, %s, %s, %s) RETURNING id;
-            """, (turn_id, a["external_id"], session.strip(), (why or "").strip() or None))
+                INSERT INTO next_session_proposals (turn_id, after_activity_id, session, why, day, note)
+                VALUES (%s, %s, %s, %s, %s, %s) RETURNING id;
+            """, (turn_id, a["external_id"] if a else "-", session.strip(), (why or "").strip() or None, day,
+                  (note or "").strip() or None))
             pid = cur.fetchone()["id"]
         conn.commit()
     finally:
         conn.close()
-    logger.info(f"Next-session change proposed (#{pid}, turn {turn_id}): {session!r}")
-    return {"id": pid, "session": session.strip(), "why": (why or "").strip() or None}
+    logger.info(f"Session change proposed (#{pid}, turn {turn_id}, {day or 'next training day'}): {session!r}")
+    return {"id": pid, "session": session.strip(), "why": (why or "").strip() or None, "day": day}
+
+
+def _label(p: dict) -> str:
+    d = p.get("day")
+    return f"{d:%a %d.%m.}: {p['session']}" if d else f"Next session: {p['session']}"
 
 
 def proposal_for_turn(turn_id: str) -> dict | None:
-    """The pending proposal a chat turn made, for the front-end to show Apply/Discard."""
+    """The pending change a chat turn made (all its days), for the front-end to show Apply/Discard:
+    {id, session, why}. Apply/Discard on that id covers every day of the turn."""
     rows = query("""
-        SELECT id, session, why FROM next_session_proposals
-        WHERE turn_id = %s AND status = 'pending' ORDER BY id DESC LIMIT 1;
+        SELECT id, session, why, day FROM next_session_proposals
+        WHERE turn_id = %s AND status = 'pending' ORDER BY day NULLS FIRST, id;
     """, (turn_id,))
-    return dict(rows[0]) if rows else None
+    if not rows:
+        return None
+    why = next((r["why"] for r in reversed(rows) if r["why"]), None)
+    return {"id": rows[-1]["id"], "session": "\n".join(_label(r) for r in rows), "why": why,
+            "days": [r["day"].isoformat() if r["day"] else None for r in rows]}
 
 
 def _resolve(pid: int, status: str) -> dict:
@@ -254,33 +302,34 @@ def _resolve(pid: int, status: str) -> dict:
     p = rows[0]
     if p["status"] != "pending":
         raise ProposalError(f"That proposal was already {p['status']}.")
+    group = query("SELECT * FROM next_session_proposals WHERE turn_id = %s AND status = 'pending' "
+                  "ORDER BY day NULLS FIRST, id;", (p["turn_id"],))
     if status == "applied":
+        from core import availability
         if p["created_at"] < datetime.now(timezone.utc) - timedelta(hours=PROPOSAL_MAX_AGE_HOURS):
             raise ProposalError("That proposal is over a day old - ask the coach again.")
-        a = latest_activity()
-        if not a or a["external_id"] != p["after_activity_id"]:
-            raise ProposalError("A new activity was logged since, so the coach has decided a new next "
-                                "session - ask again if you still want a change.")
+        today = _local_today()
+        for g in group:
+            day = g["day"] or date.fromisoformat(availability.context(today)["next_training_day"])
+            if day < today:
+                raise ProposalError(f"{day} is already past - ask the coach again.")
+            availability.add("planned", day, 1, note=g["note"] or "agreed in chat", session=g["session"])
     conn = get_connection()
     try:
         with conn.cursor() as cur:
-            if status == "applied":
-                decision = f"Session: {p['session']}" + (f"\nWhy: {p['why']}" if p["why"] else "")
-                cur.execute("""
-                    UPDATE activities SET next_session = %s, next_session_at = now(), next_session_source = 'athlete'
-                    WHERE external_id = %s AND superseded_by IS NULL;
-                """, (decision, p["after_activity_id"]))
             cur.execute("UPDATE next_session_proposals SET status = %s, resolved_at = now() "
-                        "WHERE id = %s AND status = 'pending';", (status, pid))
+                        "WHERE turn_id = %s AND status = 'pending';", (status, p["turn_id"]))
         conn.commit()
     finally:
         conn.close()
-    logger.info(f"Next-session proposal #{pid} {status}: {p['session']!r}")
-    return {"id": pid, "session": p["session"], "why": p["why"], "status": status}
+    logger.info(f"Session change #{pid} {status}: " + "; ".join(_label(g) for g in group))
+    if status == "applied":
+        replan()                      # the week, today's locked plan and the next session
+    return {"id": pid, "session": "\n".join(_label(g) for g in group), "why": p["why"], "status": status}
 
 
 def apply_proposal(pid: int) -> dict:
-    """Makes the proposed session THE next session (dashboard, briefing, Strava, chat)."""
+    """Pins the proposed session(s) to their day(s): the plan, workouts and every channel follow."""
     return _resolve(pid, "applied")
 
 

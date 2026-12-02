@@ -240,8 +240,8 @@ race_review_tool = StructuredTool.from_function(
 
 def build_propose_session_tool(turn_id: str) -> StructuredTool:
     """Tool for ai_coach in a live chat turn only (not the briefing or automatic decisions):
-    drafts a change to the shared next session. It changes nothing by itself - the athlete
-    gets Apply/Discard buttons and only Apply replaces the decision (core/next_session.py)."""
+    drafts a change to the next session. It changes nothing by itself - the athlete gets
+    Apply/Discard buttons, and only Apply pins it to its day (core/next_session.py)."""
     from core.next_session import ProposalError, propose
 
     def propose_next_session_change(session: str, why: str) -> str:
@@ -250,20 +250,23 @@ def build_propose_session_tool(turn_id: str) -> StructuredTool:
         except ProposalError as e:
             return f"Could not propose the change: {e}"
         return (f"Proposal #{p['id']} saved as PENDING. Nothing has changed yet: the athlete now sees Apply / "
-                "Discard buttons under your reply, and only Apply updates the dashboard, morning briefing and "
-                "Strava notes. Tell them that in one short line - do not claim the plan is already updated.")
+                "Discard buttons under your reply, and only Apply makes it the session of the next training day "
+                "everywhere (plan, workouts, briefing). Tell them that in one short line - do not claim the plan is "
+                "already updated.")
 
     return StructuredTool.from_function(
         func=propose_next_session_change,
         name="propose_next_session_change",
         description=(
-            "Draft a change to the athlete's saved next session (`next_session_decided`) for them to approve. "
+            "Draft a change to the athlete's next session (`next_session_decided`) for them to approve. "
             "Call it ONLY when the athlete explicitly asks to update, save, change or swap their planned/next "
             "session (e.g. 'update my plan', 'save that', 'swap today's run for the ride we discussed'). NEVER "
             "call it on your own initiative, and never just because you suggested a different session - then "
-            "offer it instead ('want me to make that your next session?'). `session`: one line with sport, "
-            "duration and intensity/targets (watts for rides, HR or feel for runs) or 'Rest'. `why`: one short "
-            "reason, e.g. 'Swapped the run for a ride at the athlete's request'."
+            "offer it instead ('want me to make that your next session?'). For a specific date use `plan_session`. "
+            "`session`: one line with sport, duration and intensity/targets (watts for rides, HR or feel for runs) "
+            "or 'Rest' - the FULL session, no readiness trims (readiness is applied in code on the day). `why`: one "
+            "short reason, e.g. 'Swapped the run for a ride at the athlete's request'. Never drop or move another "
+            "session (e.g. the gym) unless the athlete asked for exactly that."
         ),
     )
 
@@ -337,7 +340,7 @@ def build_push_tools() -> list[StructuredTool]:
     ]
 
 
-def build_availability_tools() -> list[StructuredTool]:
+def build_availability_tools(turn_id: str | None = None) -> list[StructuredTool]:
     """Tools for ai_coach in a live chat turn: save what the athlete says about days they
     can't train or can only train briefly (core/availability.py). Saved straight away - it is
     the athlete's own statement - then the plan and the next session are recomputed."""
@@ -378,18 +381,26 @@ def build_availability_tools() -> list[StructuredTool]:
     class PlanArgs(BaseModel):
         day: str = Field(description="The date the session is pinned to, YYYY-MM-DD.")
         session: str = Field(description="One line: sport, duration and intensity/targets (watts for rides, HR or feel "
-                                          "for runs), e.g. 'Long endurance ride 3 h Zone 2 (157-211 W)'.")
+                                          "for runs), e.g. 'Long endurance ride 3 h Zone 2 (157-211 W)'. The FULL "
+                                          "session as planned: no readiness trims ('~20% lighter', 'trimmed', one rep "
+                                          "fewer) - readiness is applied in code on the day itself.")
         note: str = Field("", description="Why, in a few words, e.g. 'moved from Tuesday - swapped with the intervals'.")
 
     def plan_session(day: str, session: str, note: str = "") -> str:
+        from core.next_session import ProposalError, propose
+        if not turn_id:
+            return "Not saved: moving sessions needs a live chat."
+        d = date.fromisoformat(day)
+        if availability.day_status(d) and availability.day_status(d)["kind"] in availability.NO_TRAINING:
+            return f"Not saved: {day} is saved as a no-training day - cancel that first."
         try:
-            e = availability.add("planned", date.fromisoformat(day), 1, note=note, session=session)
-        except ValueError as err:
+            p = propose(turn_id, session, note, day=d, note=note)
+        except ProposalError as err:
             return f"Not saved: {err}"
-        _replan()
-        return (f"Pinned to {e['dates'][0]}: {session} (entry {e['id']}). That day's session will be exactly this "
-                "unless readiness, illness or an injury flag makes it unsafe. Confirm the date(s) to the athlete in "
-                "one line.")
+        return (f"Proposal #{p['id']} for {day} saved as PENDING: {session}. Nothing has changed yet - the athlete "
+                "sees Apply / Discard under your reply (all days of this conversation together); Apply pins it to "
+                "that day, and readiness is applied on the day itself. Tell them that in one short line, with the "
+                "date(s); don't claim it's already planned.")
 
     def cancel_availability(entry_id: Optional[str] = None, from_date: Optional[str] = None) -> str:
         changed = availability.cancel(entry_id, date.fromisoformat(from_date) if from_date else None)
@@ -413,11 +424,13 @@ def build_availability_tools() -> list[StructuredTool]:
         StructuredTool.from_function(
             func=plan_session, name="plan_session", args_schema=PlanArgs,
             description=(
-                "Pin a session to a date when the athlete moves or swaps training between days ('do the long ride "
-                "Saturday instead of Tuesday and the intervals on Tuesday', 'move tomorrow's run to Friday'). One call "
-                "per date - a swap is two calls. Only when the athlete asks for it or agrees to it. A day already "
-                "saved as no-training can't get a session (cancel that first). It replaces an earlier planned "
-                "session on the same date."),
+                "Propose a session for a date when the athlete moves, swaps or changes training on a day ('do the "
+                "long ride Saturday instead of Tuesday and the intervals on Tuesday', 'move tomorrow's run to Friday', "
+                "'push the 2x10 version today'). One call per date - a swap is two calls; the athlete approves them "
+                "together with Apply. Only when the athlete asks for it or agrees to it, and only the sessions they "
+                "named: never drop or move another session (e.g. the gym) on your own. Write the FULL session (no "
+                "readiness trims). A day already saved as no-training can't get a session (cancel that first). "
+                "Applied, it replaces an earlier planned session on the same date."),
         ),
         StructuredTool.from_function(
             func=cancel_availability, name="cancel_availability",

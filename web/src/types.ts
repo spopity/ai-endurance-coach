@@ -193,6 +193,15 @@ export interface NextSession {
     session: string;
     why: string | null;
   } | null;
+  /** Today's plan (core/today.py): locked at the morning check, changed only by a real event. */
+  plan: {
+    /** True before the morning check of the session's day: the session may still change then. */
+    provisional: boolean;
+    date: string | null;
+    version: number | null;
+    decided_at: string | null;
+    changed: { at: string; reason: string } | false | null;
+  } | null;
 }
 
 /** System page (GET /api/usage): external calls logged in api_calls. */
