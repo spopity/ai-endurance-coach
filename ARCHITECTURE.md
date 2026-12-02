@@ -266,7 +266,12 @@ instead of cancelling it (what coaches do on "meh" days):
   recovery, taper and race weeks keep −20 / −30. The ACWR lines follow the same form (ACWR = 1 − TSB/CTL)
   when that's wider. Heavy but planned form shows as an info finding. **Monotony** over 2.0 is a
   caution only when the last 7 days' load is above the week's plan maximum (Foster: monotony with
-  high strain); otherwise it's info.
+  high strain); otherwise it's info. **4-5 weeks without a recovery week** doesn't trim the day
+  when the plan has its recovery week this week or next (approved 2026-12-02): the plan has already
+  answered it, and the evidence puts deloads in the plan and day-to-day trims on acute signals (HRV
+  within the normal range keeps the hard sessions in the HRV-guided studies). It stays on the Watch
+  list as "N loading weeks - recovery week planned from …"; without a planned one it is amber, and
+  6+ weeks are red.
 - One poor night is only a note (`sleep.note`): keep the session, start with the warm-up test.
 - **Illness early warning** (`core/illness.py`, `illness_warning` in the context). Last night's
   numbers are compared with the 28 nights before, skipping the last 2:
@@ -952,7 +957,7 @@ still fits; the athlete approves each change.
 | `.env.example` | The names of every environment variable (DB URLs, Intervals.icu, Garmin, Gemini, Ollama, Withings, Strava, Telegram, optional settings) with no values | The template for the real `.env`; documents what must be configured |
 | `.gitignore` | Excludes secrets, tokens, `logs/`, `state/`, `venv/`, `web/node_modules`, `web/dist` | Keeps credentials and runtime data out of GitHub |
 | `ARCHITECTURE.md` | This document | The map of the system |
-| `tests/` | pytest suite (232 tests): the 7-day plan (spacing, adapting, two sessions on one day, readiness, availability, tests, long-run growth, compliance), readiness/target/injury rules, the morning wait for last night's data, today's locked plan (decided once, changed only by worse readiness or availability, the message version) and the readiness trim written into the plan's text, the midday log, the twice-weekly resting HR, the weekly review (menu, validation, apply once, expiry), the dated comeback ramp, the plan-relative form lines and strain-gated monotony, workout text, queued pushes after the morning check and the pinned-session checker, the gym log, progression levels, the progress check, durability, the aerobic Build gate and the FTP rule, workout fueling, impact load, the Strava facts line, the illness early warning and the check-in, the test calendar and the thresholds (DFA-alpha1, LT1, Zone 2, critical speed), daily carbs, the low-energy check, goals, the adjustment review and the device check. Everything the code would read is patched in - no database, files or APIs | Changing one rule can't quietly break another; run before every commit |
+| `tests/` | pytest suite (233 tests): the 7-day plan (spacing, adapting, two sessions on one day, readiness, availability, tests, long-run growth, compliance), readiness/target/injury rules, the morning wait for last night's data, today's locked plan (decided once, changed only by worse readiness or availability, the message version) and the readiness trim written into the plan's text, the midday log, the twice-weekly resting HR, the weekly review (menu, validation, apply once, expiry), the dated comeback ramp, the plan-relative form lines and strain-gated monotony, workout text, queued pushes after the morning check and the pinned-session checker, the gym log, progression levels, the progress check, durability, the aerobic Build gate and the FTP rule, workout fueling, impact load, the Strava facts line, the illness early warning and the check-in, the test calendar and the thresholds (DFA-alpha1, LT1, Zone 2, critical speed), daily carbs, the low-energy check, goals, the adjustment review and the device check. Everything the code would read is patched in - no database, files or APIs | Changing one rule can't quietly break another; run before every commit |
 | `requirements-dev.txt` | pytest | Test runner only |
 | `requirements.txt` | Pinned Python dependencies (FastAPI, LangGraph/LangChain, Ollama + Gemini bindings, psycopg2, python-telegram-bot…) | Makes the `venv` reproducible |
 | `app.py` | The FastAPI app: serves the React dashboard and PWA files, the `/classic` chat page, `/chat` SSE streaming and `/sync-data`; includes the `/api` router and the login (`core/web_auth.py`) | The main web process and the target of the 30-min sync cron |

@@ -142,7 +142,7 @@ def build_briefing_facts() -> str:
             lines.append(f"• FTP check: {drift['message']}")
         for item in (inj or {}).get("top", []):
             lines.append(f"• {item['title']}")
-            if "recovery week" in item["title"]:
+            if "without a recovery week" in item["title"]:
                 lines.append("  → a deload week (~50-60% load) is due - consider planning it now")
 
     race = ov.get("next_race")

@@ -139,7 +139,7 @@ def verdict(tsb: float | None, hrv: dict | None, findings: list[dict] | None = N
     if sleep and sleep.get("signal"):
         recovery.append(sleep["signal"])
     for f in findings or []:
-        if f["area"] == "Running" or f["title"].startswith(HRV_TITLES):
+        if f["area"] == "Running" or f["title"].startswith(HRV_TITLES) or f.get("readiness") is False:
             continue
         if f["severity"] == "high":
             red.append(f"injury-risk warning: {f['title']}")

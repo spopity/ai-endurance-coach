@@ -136,3 +136,30 @@ def test_load_checks_follow_the_plan_and_monotony_needs_strain(monkeypatch):
     f = _load_findings(monkeypatch, 30, 66, even, BUILD)          # TSB -36: beyond the plan
     assert f["Form (TSB)"] == "caution" and f["Acute:chronic load"] == "caution"
     assert _load_findings(monkeypatch, 30, 55, even, None)["Form (TSB)"] == "caution"   # no plan: fixed -20
+
+
+def test_a_planned_recovery_week_answers_the_streak(monkeypatch):
+    """2026-12-02: week 4 of a block, recovery week planned next Monday - the streak trimmed every
+    day of the last loading week anyway (amber with HRV and form normal)."""
+    from core import injury_checks as I
+    from core.readiness import verdict
+    today = date(2026, 12, 2)
+    weeks = [200, 200, 236, 185, 105, 68, 262, 141, 244, 337]     # live loads up to last week
+    acts = []
+    for i, load in enumerate(reversed(weeks)):
+        monday = today - timedelta(days=today.weekday() + 7 * (i + 1))
+        acts.append({"day": monday, "training_load": load})
+    data = {"wellness": [{"ctl": 30, "atl": 43, "ramp_rate": 4.0}], "activities": acts}
+
+    def streak(next_week_deload):
+        monkeypatch.setattr(P, "current_block", lambda d: {**BUILD, "is_deload": next_week_deload and d > today})
+        findings = []
+        I.check_load(data, today, findings, [], [])
+        return next(f for f in findings if "recovery week" in f["title"])
+
+    planned = streak(True)
+    assert planned["title"] == "4 loading weeks - recovery week planned from Mon 07.12."
+    assert verdict(-12, None, [planned])[0] == "green"
+    unplanned = streak(False)
+    assert unplanned["title"] == "4 weeks without a recovery week"
+    assert verdict(-12, None, [unplanned])[0] == "amber"           # no recovery week in sight: still trims

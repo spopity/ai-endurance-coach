@@ -104,6 +104,16 @@ def _daily_loads(activities, start: date, end: date) -> list[float]:
     return [by_day[start + timedelta(days=i)] for i in range(days)]
 
 
+def _planned_recovery(today: date) -> date | None:
+    """The Monday of a recovery week the plan has this week or next, or None."""
+    this_monday = today - timedelta(days=today.weekday())
+    for start in (this_monday, this_monday + timedelta(days=7)):
+        block = periodization.current_block(start)
+        if block and block.get("is_deload"):
+            return start
+    return None
+
+
 def check_load(data, today, findings, checked, gaps):
     rows = [w for w in data["wellness"] if w["ctl"] is not None and w["atl"] is not None]
     if not rows:
@@ -203,8 +213,21 @@ def check_load(data, today, findings, checked, gaps):
         findings.append(_finding("high", "Load", f"{streak} weeks without a recovery week",
             "Cumulative fatigue builds even when single weeks look fine - schedule a lighter week (~50-60% load) now."))
     elif streak >= 4:
-        findings.append(_finding("caution", "Load", f"{streak} weeks without a recovery week",
-            "Most periodised plans insert a recovery week every 3-4 weeks; one is due."))
+        # The plan (core/periodization.py) allows up to MAX_LOAD_WEEKS loading weeks, then a recovery
+        # week. When that week is this one or the next, the plan has already answered the streak:
+        # trimming the last loading week on top would count the same fatigue twice (approved
+        # 2026-12-02 - deloads are planned; day-to-day trims follow acute signals: HRV, sleep,
+        # the check-in, form beyond the plan's line). The finding stays as a note; readiness skips it.
+        planned = _planned_recovery(today)
+        if planned:
+            f = _finding("caution", "Load", f"{streak} loading weeks - recovery week planned from {planned:%a %d.%m.}",
+                "The plan's recovery week is already set; until then the day follows HRV, sleep, the check-in "
+                "and form.")
+            f["readiness"] = False
+            findings.append(f)
+        else:
+            findings.append(_finding("caution", "Load", f"{streak} weeks without a recovery week",
+                "Most periodised plans insert a recovery week every 3-4 weeks; one is due."))
 
 
 # --- intensity distribution ---

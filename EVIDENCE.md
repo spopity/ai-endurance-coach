@@ -36,7 +36,8 @@ Every rule the code applies, what it is based on, and how strong that basis is. 
 | ACWR (7-day vs 28-day load) > 1.3 caution, > 1.5 high; wider during a comeback | Gabbett 2016; strongly criticised since (Impellizzeri 2020: statistical artefacts) | Contested | ⚠️ fine as a caution, never as a stop (which is how it's used) |
 | Illness early warning: overnight HR, HRV, breathing rate vs your last 28 nights | Wearable studies (Radin 2020, Mishra 2020): these rise 1-3 days before symptoms | Research | ✅ |
 | One poor night → keep the session, warm-up test; 2+ poor nights → recovery signal | Sleep-loss studies show one night barely changes endurance; several nights do | Some research | ✅ |
-| Amber = same session ~20% shorter + warm-up test; red = rest or easy | Common coaching practice (adjust the dose, don't cancel) | Practice | ✅ |
+| 4-5 weeks without a recovery week counts only when the plan has no recovery week this week or next | Deloads are planned reductions, typically one week every 4-8 weeks (Bell et al. 2024); in the HRV-guided studies the hard sessions stay while HRV is in the normal range | Some research | ✅ since 2026-12-02 (finding 4) |
+| Amber = same session ~20% shorter + warm-up test; red = rest or easy | Common coaching practice (adjust the dose, don't cancel); the 20% is a rule of thumb - the HRV-guided studies swap a hard session for an easy one instead | Practice | ✅ |
 
 ## Intensity and sessions
 
@@ -94,8 +95,19 @@ it only together with high strain (your top weeks) or with a recovery signal.
 **3. The taper is one week (open).** The research favours 8-14 days with the same volume cut. That matters
 only once an A race is on the calendar.
 
+**4. The plan's own last loading week was trimmed every day (fixed 2026-12-02).** The plan allows 4
+loading weeks, then a recovery week; the injury check called 4 weeks without one a caution, and
+readiness made every caution amber. So week 4 of every block was trimmed ~20% a day, with the
+recovery week already planned for the next Monday (2 Dec: HRV 56 ms within the normal 46-53, form
+−12). Deloads belong in the plan; daily trims follow acute signals. Now the streak only counts when
+no recovery week is planned this week or next; 6+ weeks stay red. The count is also generous: the
+week of 9 Nov (141 TSS, 3 days unavailable) was at recovery-week load, but the check compares each
+week with the 3 before, which included two very light October weeks.
+
 ## Sources
 
 - Frandsen et al., *How much running is too much?*, BJSM 2025: [BJSM blog](https://blogs.bmj.com/bjsm/?p=11751), [paper (PMC)](https://pmc.ncbi.nlm.nih.gov/articles/PMC12421110)
 - Javaloyes et al., *HRV-guided training in cycling*, IJSPP 2019: [PubMed](https://pubmed.ncbi.nlm.nih.gov/29809080/); vs block periodization, JSCR 2020: [PubMed](https://pubmed.ncbi.nlm.nih.gov/31490431/)
+- Bell et al., *Practical approach to deloading*, Sports Med Open 2024: [paper](https://link.springer.com/article/10.1186/s40798-024-00691-y)
+- Kiviniemi et al., *HRV-guided endurance training*, 2007: [PubMed](https://pubmed.ncbi.nlm.nih.gov/17849143/); Vesterinen et al. 2016: [PubMed](https://pubmed.ncbi.nlm.nih.gov/26909534/)
 - The others are cited by author and year as the standard references of the field; ask for any one to be checked in detail.
