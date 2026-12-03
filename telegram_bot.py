@@ -15,12 +15,15 @@ import os
 import re
 import secrets
 import time
+from contextvars import ContextVar
 from datetime import date, datetime, time as dtime, timedelta
 from zoneinfo import ZoneInfo
 
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction, ParseMode
 from telegram.error import BadRequest
+from telegram import Message
+from telegram.ext import ExtBot
 from telegram.ext import (
     Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, PicklePersistence, filters,
 )
@@ -33,7 +36,7 @@ from core.history import MAX_HISTORY_MESSAGES
 from core.schedule import build as build_schedule, markdown as schedule_markdown
 from core.telegram_format import md_to_telegram_html, split_message
 from core.db import load_env
-from core import availability, feedback, resting_hr, strava, today as today_plan, workouts
+from core import availability, feedback, outbox, resting_hr, strava, today as today_plan, workouts
 from core.overview import clear_cache
 from core.readiness import freeze_morning, log_midday, night_data
 from core.next_session import (
@@ -158,6 +161,39 @@ async def keep_typing(bot, chat_id: int, stop: asyncio.Event):
             pass
 
 
+# --- Every message sent is recorded (core/outbox.py), so the coach knows what the athlete answers ---
+
+# "chat" while answering in the dialog (those answers are in the history already); otherwise "bot".
+OUTBOX_SOURCE: ContextVar[str] = ContextVar("outbox_source", default="bot")
+
+
+class RecordingBot(ExtBot):
+    """The bot, recording each message it sends or edits - whichever of the many send paths
+    (jobs, buttons, replies) it comes from. Telegram returns the text as the athlete sees it."""
+
+    def _record(self, msg):
+        if isinstance(msg, Message):
+            outbox.record(msg.chat_id, msg.message_id, msg.text or msg.caption, OUTBOX_SOURCE.get())
+        return msg
+
+    async def send_message(self, *args, **kwargs):
+        return self._record(await super().send_message(*args, **kwargs))
+
+    async def edit_message_text(self, *args, **kwargs):
+        return self._record(await super().edit_message_text(*args, **kwargs))
+
+
+def reply_target(message) -> dict | None:
+    """The message the athlete replied to with Telegram's Reply: {message_id, text, from_bot}."""
+    r = getattr(message, "reply_to_message", None)
+    text = r and (r.text or r.caption)
+    if not text:
+        return None
+    quote = getattr(message, "quote", None)
+    return {"message_id": r.message_id, "text": text, "from_bot": bool(r.from_user and r.from_user.is_bot),
+            "quote": quote and quote.text}
+
+
 # --- Conversation history ---
 
 def get_history(chat_data: dict) -> list[dict]:
@@ -207,17 +243,26 @@ async def answer(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str, 
     """Runs one question through the graph (optionally pinned to one agent) and replies."""
     stop = asyncio.Event()
     typing = asyncio.create_task(keep_typing(context.bot, update.effective_chat.id, stop))
+    source = OUTBOX_SOURCE.set(outbox.CHAT)
     try:
         history = get_history(context.chat_data)
         local_only = bool(context.chat_data.get("local_only"))
         use_claude = chat_uses_claude(context.chat_data) and not local_only and claude_configured()
         turn_id = new_turn_id()
+        # What the athlete may be answering: the message they replied to, and the notifications of
+        # the last hours (core/outbox.py) - not only the dialog.
+        target = reply_target(update.effective_message)
+        notices = await asyncio.to_thread(outbox.context, update.effective_chat.id, target)
         with trigger("chat"):
             agent, reply = await ask_supervisor(text, history, agent=forced_agent, local_only=local_only,
-                                                turn_id=turn_id, use_claude=use_claude)
-        logger.info(f"Agent '{agent}' replied ({len(reply)} chars, {len(history)} prior messages); sending to Telegram.")
+                                                turn_id=turn_id, use_claude=use_claude, notices=notices,
+                                                reply_to=target and target["text"])
+        logger.info(f"Agent '{agent}' replied ({len(reply)} chars, {len(history)} prior messages"
+                    + (", replying to a message" if target else "")
+                    + (f", {len(notices)} chars of notifications" if notices else "") + "); sending to Telegram.")
         if reply:
-            remember_turn(context.chat_data, text, agent, reply)
+            asked = (f"(replying to: \"{target['text'][:200]}\")\n{text}" if target else text)
+            remember_turn(context.chat_data, asked, agent, reply)
         mode = (" · claude" if agent in ALWAYS_CLAUDE_NODES
                 else " · local" if local_only else "" if not use_claude or agent not in CLAUDE_AGENT_NODES
                 else " · gemini (fallback)" if reply.startswith(FALLBACK_NOTE) else " · claude")
@@ -230,6 +275,7 @@ async def answer(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str, 
         logger.error("Error handling Telegram message", exc_info=True)
         await update.effective_message.reply_text(f"❌ An error occurred: {e}")
     finally:
+        OUTBOX_SOURCE.reset(source)
         stop.set()
         await typing
 
@@ -559,8 +605,6 @@ async def deliver_briefing(bot, chat_id: int, chat_data: dict, synced: bool = Fa
             msg = await _send_or_edit(bot, chat_id, text, markup)
             if plan and msg:
                 await asyncio.to_thread(today_plan.set_message, chat_id, msg.message_id, plan["version"])
-        get_history(chat_data)  # resets the thread first if it went idle
-        remember_turn(chat_data, "(morning briefing)", "ai_coach", text)
         logger.info(f"Briefing sent to {chat_id}" + (f" (today's plan v{plan['version']})." if plan else " (preview)."))
         if not await asyncio.to_thread(feedback.checkin_asked, _local_today()):
             await send_checkin(bot, chat_id)
@@ -1083,7 +1127,8 @@ def main():
     allowed = filters.User(user_id=allowed_ids)
     os.makedirs(STATE_DIR, exist_ok=True)
     persistence = PicklePersistence(filepath=PERSISTENCE_PATH)
-    application = Application.builder().token(token).persistence(persistence).post_init(post_init).build()
+    application = (Application.builder().bot(RecordingBot(token)).persistence(persistence)
+                   .post_init(post_init).build())
     ALLOWED_IDS.update(allowed_ids)
 
     application.add_handler(CommandHandler(["start", "help"], cmd_help, filters=allowed))

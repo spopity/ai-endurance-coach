@@ -63,8 +63,13 @@ def turn_proposal(turn_id: str | None) -> dict | None:
 
 
 def _initial_state(message: str, history: list[dict] | None, agent: str | None, local_only: bool,
-                   turn_id: str | None = None, use_claude: bool = False) -> dict:
+                   turn_id: str | None = None, use_claude: bool = False, notices: str | None = None,
+                   reply_to: str | None = None) -> dict:
     state = {"messages": to_messages(history or []) + [HumanMessage(content=message)]}
+    if notices:
+        state["notices"] = notices
+    if reply_to:
+        state["reply_to"] = reply_to
     if turn_id:
         state["turn_id"] = turn_id
     if agent:
@@ -78,7 +83,7 @@ def _initial_state(message: str, history: list[dict] | None, agent: str | None, 
 
 async def ask_supervisor(
     message: str, history: list[dict] | None = None, agent: str | None = None, local_only: bool = False,
-    turn_id: str | None = None, use_claude: bool = False,
+    turn_id: str | None = None, use_claude: bool = False, notices: str | None = None, reply_to: str | None = None,
 ) -> tuple[str, str]:
     """Runs one query through the full graph. Returns (agent_node_name, reply_text).
 
@@ -88,17 +93,21 @@ async def ask_supervisor(
     `local_only` answers with the local model instead of Gemini (agents/local.py).
     `use_claude` answers Coach/Twin/Racing/History with Claude (core/claude_agent.py).
     `turn_id` (new_turn_id()) marks a live chat turn - see turn_proposal().
+    `notices` (core/outbox.context) are the Telegram messages the athlete got outside the chat and the
+    one they replied to; `reply_to` is that message's text, for routing.
     """
     # Graph nodes are synchronous (blocking Ollama/Gemini/DB calls) - keep them off the event loop.
-    return await asyncio.to_thread(ask_supervisor_sync, message, history, agent, local_only, turn_id, use_claude)
+    return await asyncio.to_thread(ask_supervisor_sync, message, history, agent, local_only, turn_id, use_claude,
+                                   notices, reply_to)
 
 
 def ask_supervisor_sync(
     message: str, history: list[dict] | None = None, agent: str | None = None, local_only: bool = False,
-    turn_id: str | None = None, use_claude: bool = False,
+    turn_id: str | None = None, use_claude: bool = False, notices: str | None = None, reply_to: str | None = None,
 ) -> tuple[str, str]:
     """Blocking ask_supervisor, for code that isn't async (Strava notes timer)."""
-    final_state = agent_platform.invoke(_initial_state(message, history, agent, local_only, turn_id, use_claude))
+    final_state = agent_platform.invoke(_initial_state(message, history, agent, local_only, turn_id, use_claude,
+                                                       notices, reply_to))
     agent = final_state.get("next_agent", "unknown")
     messages = final_state.get("messages") or []
     reply = extract_text(messages[-1].content) if messages else ""

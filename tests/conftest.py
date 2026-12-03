@@ -36,6 +36,8 @@ def _no_ftp_lookup(monkeypatch, tmp_path):
     monkeypatch.setattr(readiness, "MORNING_FILE", os.path.join(str(tmp_path), "readiness_morning.json"))
     from core import today
     monkeypatch.setattr(today, "STATE_DIR", os.path.join(str(tmp_path), "today"))
+    from core import outbox
+    monkeypatch.setattr(outbox, "OUTBOX_DIR", os.path.join(str(tmp_path), "telegram_outbox"))
     monkeypatch.setattr(schedule, "_return_status", lambda today: {})
     from core import periodization
     monkeypatch.setattr(periodization, "ramp_history", lambda: [(periodization.COMEBACK_FROM, periodization.COMEBACK_RAMP)])

@@ -16,10 +16,17 @@ MAX_HISTORY_MESSAGES = 6
 SUPERVISOR_SNIPPET_CHARS = 300
 
 
-def split_state(state) -> tuple[list[BaseMessage], str]:
-    """Returns (prior_messages, current_question) from a graph state."""
+def split_state(state, notices: bool = True) -> tuple[list[BaseMessage], str]:
+    """Returns (prior_messages, current_question) from a graph state. The question comes with the
+    Telegram messages the athlete got outside the chat and the one they replied to (state
+    "notices", core/outbox.py), so every agent knows what "this message" is; the supervisor
+    routes on the bare question (notices=False)."""
     messages = state["messages"]
-    return list(messages[:-1])[-MAX_HISTORY_MESSAGES:], messages[-1].content
+    question = messages[-1].content
+    if notices and state.get("notices"):
+        from core.outbox import with_context
+        question = with_context(question, state["notices"])
+    return list(messages[:-1])[-MAX_HISTORY_MESSAGES:], question
 
 
 def to_messages(turns: list[dict]) -> list[BaseMessage]:

@@ -54,6 +54,11 @@ class AgentState(TypedDict):
     # saved next session, which the athlete must approve (core/next_session.py). Unset for the
     # briefing and the automatic decisions, so those can never change it.
     turn_id: str
+    # Optional: the Telegram messages the athlete got outside the chat (core/outbox.context) - the
+    # agents see them before the question (core/history.split_state) - and the text of the message
+    # the athlete replied to (for routing: a reply to a KOM alert goes to the KOM agent).
+    notices: str
+    reply_to: str
 
 
 def global_preprocessor(state: AgentState):
@@ -139,21 +144,23 @@ LIFE_LINE_DISABLED = ""
 
 
 def supervisor_node(state: AgentState):
-    prior, user_input = split_state(state)
+    prior, user_input = split_state(state, notices=False)
     forced = state.get("forced_agent")
     if forced:
         if forced in AGENT_NAMES:
             logger.info(f"Supervisor bypassed - agent forced to '{forced}' for query: {user_input!r}")
             return {"next_agent": forced}
         logger.warning(f"Ignoring forced agent '{forced}' (disabled/unknown); routing normally.")
-    if KOM_WORDS.search(str(user_input)):
+    reply_to = state.get("reply_to") or ""
+    if KOM_WORDS.search(str(user_input)) or KOM_WORDS.search(reply_to):
         logger.info(f"Supervisor routed to 'kom' by keyword for query: {user_input!r}")
         return {"next_agent": "kom"}
     logger.info(f"Supervisor routing query: {user_input!r} ({len(prior)} prior messages)")
     try:
         prompt = SUPERVISOR_PROMPT.format(
             user_input=user_input,
-            history=format_for_supervisor(prior),
+            history=format_for_supervisor(prior) + (
+                f"\n(The latest message is a reply to this earlier one: {reply_to[:300]!r})" if reply_to else ""),
             life_line=LIFE_LINE_ENABLED if LIFE_AGENT_ENABLED else LIFE_LINE_DISABLED,
         )
         decision = structured_supervisor.invoke(prompt)
