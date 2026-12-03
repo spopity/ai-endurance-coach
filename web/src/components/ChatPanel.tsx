@@ -2,13 +2,18 @@ import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Asterisk, Bot, Check, Cloud, Cpu, Loader2, MessageSquarePlus, SendHorizontal, Sparkles, Square, User, X } from "lucide-react";
-import { api, streamChat } from "../api";
+import { api, cancelChat, ChatGoneError, resumeChat, streamChat } from "../api";
+import type { ChatEvent } from "../api";
 import type { ChatMessage, ChatModel, SessionProposal } from "../types";
 import { AGENT_META } from "../lib/colors";
 
 const STORAGE_KEY = "ai-coach-chat-v1";
 // v2: Claude became the default, so an earlier saved choice (always "gemini" then) is not carried over.
 const MODEL_KEY = "ai-coach-model-v2";
+// The answer being written (server job id + the next event number): kept until it is in, so a
+// dropped connection - a phone's screen turning off, a reload - picks it up instead of failing.
+const PENDING_KEY = "ai-coach-chat-pending-v1";
+const RECONNECTING = "Connection lost - the coach keeps working on your answer. Picking it up...";
 // Matches the server's history window (core/history.py) - older turns are kept for display only.
 const HISTORY_SENT = 6;
 
@@ -49,6 +54,52 @@ function loadModel(): ChatModel {
   }
 }
 
+type Pending = { job: string; after: number };
+
+function loadPending(): Pending | null {
+  try {
+    const p = JSON.parse(localStorage.getItem(PENDING_KEY) ?? "null");
+    return p && typeof p.job === "string" ? p : null;
+  } catch {
+    return null;
+  }
+}
+
+function savePending(p: Pending | null) {
+  try {
+    if (p) localStorage.setItem(PENDING_KEY, JSON.stringify(p));
+    else localStorage.removeItem(PENDING_KEY);
+  } catch {
+    /* storage unavailable - a reload then can't pick the answer up, a screen-off still can */
+  }
+}
+
+/** A new job id for the server (core/chat_jobs.py) - made here, so the page knows which answer to
+ * pick up even if the connection drops before the first reply (getRandomValues works over plain
+ * http too, unlike randomUUID). */
+function newJobId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Resolves once the page is visible and online again, after `ms` - or right away when the screen
+ * comes back on, the network returns, or the athlete presses Stop ("chat-stop"). */
+function reconnectWhenVisible(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const events: [EventTarget, string][] = [[document, "visibilitychange"], [window, "online"], [window, "focus"], [window, "chat-stop"]];
+    const finish = () => {
+      window.clearTimeout(timer);
+      events.forEach(([t, name]) => t.removeEventListener(name, wake));
+      resolve();
+    };
+    const ready = () => document.visibilityState === "visible" && navigator.onLine !== false;
+    const wake = (e?: Event) => {
+      if (e?.type === "chat-stop" || ready()) finish();
+    };
+    const timer = window.setTimeout(() => (ready() ? finish() : undefined), ms);
+    events.forEach(([t, name]) => t.addEventListener(name, wake));
+  });
+}
+
 function load(): ChatMessage[] {
   try {
     return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "[]");
@@ -77,6 +128,8 @@ export function ChatPanel({
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string[]>([]);
   const abortRef = useRef<AbortController | null>(null);
+  const pendingRef = useRef<Pending | null>(loadPending());
+  const stoppedRef = useRef(false);
   const endRef = useRef<HTMLDivElement>(null);
   const lastAsk = useRef<number | null>(null);
 
@@ -108,44 +161,106 @@ export function ChatPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ask]);
 
+  const gotFinal = useRef(false);
+
+  function handle(e: ChatEvent) {
+    if (e.job !== undefined && e.i !== undefined) {
+      pendingRef.current = { job: e.job, after: e.i + 1 };
+      savePending(pendingRef.current);
+    }
+    if (e.type === "status" || e.type === "route") {
+      setStatus((s) => (s[s.length - 1] === e.content ? s : [...s.slice(-3), e.content]));
+    } else if (e.type === "final") {
+      gotFinal.current = true;
+      onAnswer?.();
+      setMessages((m) => (e.job && m.some((x) => x.role === "assistant" && x.job === e.job) ? m
+        : [...m, { role: "assistant", content: e.content, agent: e.agent, model: e.model, error: e.agent === "error", job: e.job }]));
+    } else if (e.type === "proposal") {
+      // Attach to the answer that proposed it; the athlete applies or discards it there.
+      setMessages((m) => {
+        const at = e.job ? m.findIndex((x) => x.role === "assistant" && x.job === e.job) : m.length - 1;
+        return m.map((msg, i) => (i === at && msg.role === "assistant" ? { ...msg, proposal: e.proposal } : msg));
+      });
+    } else if (e.type === "end") {
+      pendingRef.current = null;
+      savePending(null);
+    }
+  }
+
+  /** Streams one answer to its end. A dropped connection is not an error: the server keeps
+   * writing the answer (core/chat_jobs.py), so once the page is visible and online again the rest
+   * is fetched from where it stopped - like Telegram, the answer is there when you look again. */
+  async function run(first: ((signal: AbortSignal) => Promise<void>) | null) {
+    setBusy(true);
+    stoppedRef.current = false;
+    gotFinal.current = false;
+    let failedAlready = false;
+    const failed = (content: string) => {
+      failedAlready = true;
+      setMessages((m) => [...m, { role: "assistant", agent: "error", error: true, content }]);
+    };
+    try {
+      for (let attempt = 0; ; attempt += 1) {
+        const controller = new AbortController();
+        abortRef.current = controller;
+        try {
+          const p = pendingRef.current;
+          if (first && attempt === 0) await first(controller.signal);
+          else if (p) await resumeChat(p.job, p.after, handle, controller.signal);
+          if (!pendingRef.current) break;            // the answer is in ("end")
+        } catch (err) {
+          if (stoppedRef.current) break;
+          if (err instanceof ChatGoneError || !pendingRef.current) {
+            failed(err instanceof ChatGoneError ? err.message : `Something went wrong: ${(err as Error).message}`);
+            break;
+          }
+        }
+        if (stoppedRef.current) break;
+        setStatus([RECONNECTING]);
+        await reconnectWhenVisible(Math.min(15000, 1000 * 2 ** Math.min(attempt, 4)));
+        if (stoppedRef.current) break;
+      }
+    } finally {
+      if (stoppedRef.current) {
+        if (pendingRef.current) void cancelChat(pendingRef.current.job);
+        failed("Stopped.");
+      } else if (!gotFinal.current && !failedAlready) {
+        failed("No answer came back - please try again.");
+      }
+      pendingRef.current = null;
+      savePending(null);
+      setBusy(false);
+      setStatus([]);
+      abortRef.current = null;
+    }
+  }
+
+  function stop() {
+    stoppedRef.current = true;
+    abortRef.current?.abort();
+    window.dispatchEvent(new Event("chat-stop"));
+  }
+
+  // An answer that was still being written when the page was closed or reloaded: pick it up.
+  useEffect(() => {
+    if (pendingRef.current && !busy) {
+      setStatus(["Picking up the answer you were waiting for..."]);
+      void run(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   async function send(text: string) {
     const question = text.trim();
     if (!question || busy) return;
     const history = messages.slice(-HISTORY_SENT);
     setMessages((m) => [...m, { role: "user", content: question }]);
     setInput("");
-    setBusy(true);
     setStatus(["Supervisor is routing your question..."]);
-    const controller = new AbortController();
-    abortRef.current = controller;
-    let answered = false;
-    try {
-      await streamChat(question, history, agent || null, model, (e) => {
-        if (e.type === "status" || e.type === "route") {
-          setStatus((s) => (s[s.length - 1] === e.content ? s : [...s.slice(-3), e.content]));
-        } else if (e.type === "final") {
-          answered = true;
-          onAnswer?.();
-          setMessages((m) => [...m, { role: "assistant", content: e.content, agent: e.agent, model: e.model, error: e.agent === "error" }]);
-        } else if (e.type === "proposal") {
-          // Attach to the answer that proposed it; the athlete applies or discards it there.
-          setMessages((m) => m.map((msg, i) => (i === m.length - 1 && msg.role === "assistant" ? { ...msg, proposal: e.proposal } : msg)));
-        }
-      }, controller.signal);
-      if (!answered) {
-        setMessages((m) => [...m, { role: "assistant", content: "No answer came back - please try again.", agent: "error", error: true }]);
-      }
-    } catch (err) {
-      const aborted = (err as Error).name === "AbortError";
-      setMessages((m) => [...m, {
-        role: "assistant", agent: "error", error: true,
-        content: aborted ? "Stopped." : `Something went wrong: ${(err as Error).message}`,
-      }]);
-    } finally {
-      setBusy(false);
-      setStatus([]);
-      abortRef.current = null;
-    }
+    pendingRef.current = { job: newJobId(), after: 0 };
+    savePending(pendingRef.current);
+    const job = pendingRef.current.job;
+    await run((signal) => streamChat(question, history, agent || null, model, handle, signal, job));
   }
 
   async function resolve(index: number, p: SessionProposal, action: "apply" | "discard") {
@@ -272,7 +387,7 @@ export function ChatPanel({
             className={`max-h-32 flex-1 resize-none bg-transparent px-1.5 py-1 text-white placeholder:text-slate-500 focus:outline-none ${mobile ? "text-base" : "text-[13.5px]"}`}
           />
           {busy ? (
-            <button onClick={() => abortRef.current?.abort()} title="Stop"
+            <button onClick={stop} title="Stop"
               className="rounded-xl bg-white/10 p-2 text-slate-200 transition hover:bg-white/15">
               <Square size={16} />
             </button>

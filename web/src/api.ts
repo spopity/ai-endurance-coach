@@ -53,12 +53,18 @@ export const api = {
   },
 };
 
-export type ChatEvent =
+/** Every event carries the server's job id and its number (core/chat_jobs.py), so a page that lost
+ * the connection (a phone's screen turning off) can fetch the rest with resumeChat(). */
+export type ChatEvent = { job?: string; i?: number } & (
   | { type: "status"; content: string }
   | { type: "route"; agent: string; content: string }
   | { type: "final"; agent: string; model?: "local" | "gemini" | "claude" | "none"; content: string }
   | { type: "proposal"; proposal: SessionProposal }
-  | { type: "end" };
+  | { type: "end" }
+);
+
+/** The chat answer is gone from the server (over 2 days old, or the dashboard restarted mid-answer). */
+export class ChatGoneError extends Error {}
 
 /** Streams one chat turn (server-sent events over a POST response). */
 export async function streamChat(
@@ -68,11 +74,13 @@ export async function streamChat(
   model: ChatModel,
   onEvent: (e: ChatEvent) => void,
   signal?: AbortSignal,
+  job?: string,
 ): Promise<void> {
   const res = await fetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
+      job,
       message,
       agent,
       local_only: model === "local",
@@ -82,8 +90,24 @@ export async function streamChat(
     signal,
   });
   if (!res.ok || !res.body) throw new Error(`Chat failed: ${res.status}`);
+  await readEvents(res, onEvent);
+}
 
-  const reader = res.body.getReader();
+/** The rest of a chat turn, from event number `after` on (the job keeps running on the server). */
+export async function resumeChat(job: string, after: number, onEvent: (e: ChatEvent) => void, signal?: AbortSignal) {
+  const res = await fetch(`/api/chat/${job}?after=${after}`, { signal });
+  checkLogin(res);
+  if (res.status === 404) throw new ChatGoneError("That answer is no longer available - please ask again.");
+  if (!res.ok || !res.body) throw new Error(`Chat failed: ${res.status}`);
+  await readEvents(res, onEvent);
+}
+
+export async function cancelChat(job: string) {
+  await fetch(`/api/chat/${job}/cancel`, { method: "POST" }).catch(() => undefined);
+}
+
+async function readEvents(res: Response, onEvent: (e: ChatEvent) => void) {
+  const reader = res.body!.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
   for (;;) {

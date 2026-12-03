@@ -15,7 +15,8 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from core.chat import SYNC_WINDOW_DAYS, run_sync, stream_reply
+from core.chat import SYNC_WINDOW_DAYS, run_sync
+from core import chat_jobs
 from core.overview import build_overview, cached as _cached, clear_cache, query as _query, rnd as _f
 from core.next_session import (
     ProposalError, apply_proposal, discard_proposal, code_session, get_or_decide, latest_activity, latest_decision,
@@ -356,22 +357,43 @@ def usage(days: int = 7):
 
 class ChatRequest(BaseModel):
     message: str
+    job: str | None = None   # made by the page, so it can pick the answer up even before the first event
     history: list[dict] = []
     agent: str | None = None
     local_only: bool = False
     use_claude: bool = False
 
 
-@router.post("/chat")
-async def chat(req: ChatRequest):
-    logger.info(f"Dashboard chat: {req.message!r} ({len(req.history)} prior messages, local_only={req.local_only}, use_claude={req.use_claude})")
-
+def _sse(job, after: int = 0) -> StreamingResponse:
     async def events():
-        async for event in stream_reply(req.message, req.history, req.agent, req.local_only, req.use_claude):
+        async for event in chat_jobs.follow(job, after):
             yield f"data: {json.dumps(event)}\n\n"
 
     return StreamingResponse(events(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@router.post("/chat")
+async def chat(req: ChatRequest):
+    """One chat turn, streamed as server-sent events. The turn runs as a job (core/chat_jobs.py): if
+    the connection drops (a phone's screen turning off), it still finishes, and the page fetches the
+    rest with GET /api/chat/{job}?after=N. Every event carries `job` and its number `i`."""
+    logger.info(f"Dashboard chat: {req.message!r} ({len(req.history)} prior messages, local_only={req.local_only}, use_claude={req.use_claude})")
+    return _sse(chat_jobs.start(req.message, req.history, req.agent, req.local_only, req.use_claude, req.job))
+
+
+@router.get("/chat/{job_id}")
+async def chat_resume(job_id: str, after: int = 0):
+    """The rest of a chat turn from event `after` on - after the page lost the connection."""
+    job = chat_jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="That chat answer is no longer available.")
+    return _sse(job, after)
+
+
+@router.post("/chat/{job_id}/cancel")
+async def chat_cancel(job_id: str):
+    return {"cancelled": chat_jobs.cancel(job_id)}
 
 
 @router.post("/sync")

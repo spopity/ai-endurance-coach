@@ -142,6 +142,8 @@ export interface ChatMessage {
   error?: boolean;
   /** A next-session change the coach proposed in this answer, waiting for the athlete's Apply/Discard. */
   proposal?: SessionProposal;
+  /** The server's chat job this answer came from (core/chat_jobs.py) - an answer is added only once. */
+  job?: string;
 }
 
 export interface SessionProposal {
