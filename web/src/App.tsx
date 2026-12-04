@@ -14,6 +14,7 @@ import { ActivitiesTable } from "./components/ActivitiesTable";
 import { PlanCard } from "./components/PlanCard";
 import { NextSessionCard } from "./components/NextSessionCard";
 import { WeekAheadCard } from "./components/WeekAheadCard";
+import { LastWeekCard } from "./components/LastWeekCard";
 import { WorkoutCard } from "./components/WorkoutCard";
 import { ChatPanel } from "./components/ChatPanel";
 import { SystemPage } from "./components/SystemPage";
@@ -145,6 +146,7 @@ export default function App() {
             <NextSessionCard refreshKey={refreshKey} onAsk={askCoach} />
             <WorkoutCard refreshKey={refreshKey} />
             <WeekAheadCard refreshKey={refreshKey} />
+            <LastWeekCard refreshKey={refreshKey} />
 
             {/* With a race: fitness chart | race card. Without one the chart takes the row and the
                 race hint shrinks to one line, so no card sits half empty. */}

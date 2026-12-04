@@ -98,7 +98,7 @@ def _week_kind(monday: date) -> tuple[str | None, dict | None]:
 def _done(start: date, end: date) -> list[dict]:
     """Training between start and end (local days): kind, day and whether it was hard."""
     rows = query("""
-        SELECT (start_time AT TIME ZONE %s)::date AS day, type, name, moving_time_sec,
+        SELECT id, (start_time AT TIME ZONE %s)::date AS day, type, name, moving_time_sec,
                raw_payload->'icu_zone_times' AS pz, raw_payload->'icu_hr_zone_times' AS hz,
                raw_payload->>'paired_event_id' AS paired, raw_payload->>'compliance' AS compliance
         FROM activities WHERE superseded_by IS NULL
@@ -110,12 +110,16 @@ def _done(start: date, end: date) -> list[dict]:
     for r in rows:
         mins = (r["moving_time_sec"] or 0) / 60
         planned = workouts.match(r["paired"], r["compliance"], events) if r["paired"] else None
+        # What the last-7-days view (core/last_week.py) needs to set it against the plan.
+        extra = {"id": r.get("id"), "sport": _sport(r["type"]), "type": r["type"],
+                 "event": int(r["paired"]) if str(r["paired"] or "").isdigit() else None,
+                 "pct": workouts.pct(r["compliance"])}
         if planned and planned["completed"] and SPORT[planned["kind"]] == _sport(r["type"]):
             # Done as planned (>= 80% compliance): it counts as the planned session even when
             # the zone times alone wouldn't classify it that way (HR lag on short reps, a long
             # ride a few minutes short).
             item = {"day": r["day"], "kind": planned["kind"], "name": r["name"], "minutes": round(mins),
-                    "compliance": planned["compliance"]}
+                    "compliance": planned["compliance"], **extra}
             if planned["kind"] == "bike_q" and "VO2" in (planned.get("name") or ""):
                 item["flavor"] = "vo2"
             out.append(item)
@@ -130,13 +134,13 @@ def _done(start: date, end: date) -> list[dict]:
             c = classify(r["type"], r["pz"], r["hz"])
             k = "bike_q" if c in ("sst", "vo2") else "long_ride" if mins >= LONG_RIDE_MIN else "ride"
             if c == "vo2":
-                out.append({"day": r["day"], "kind": k, "flavor": "vo2", "name": r["name"], "minutes": round(mins)})
+                out.append({"day": r["day"], "kind": k, "flavor": "vo2", "name": r["name"], "minutes": round(mins), **extra})
                 continue
         elif r["type"] in WEIGHTS_TYPES:
             k = "gym_legs" if LEG_WORDS.search(r["name"] or "") else "gym_upper"
         else:
             continue
-        out.append({"day": r["day"], "kind": k, "name": r["name"], "minutes": round(mins)})
+        out.append({"day": r["day"], "kind": k, "name": r["name"], "minutes": round(mins), **extra})
     return out
 
 

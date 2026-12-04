@@ -539,6 +539,18 @@ every sync.
 - **Where it's used:** `week_ahead` in the coach's context (rule 19: the next session is
   its first day), the local coach's plan summary, the dashboard (`/api/week-ahead`,
   `WeekAheadCard`) and Telegram `/week`.
+- **Last 7 days** (`core/last_week.py`, `/api/last-week`, `LastWeekCard`, since 2026-12-04): each
+  past day's planned sessions against what was done, coloured by how much.
+  - **The plan of a past day:** the locked plan's last version (`state/today/<date>.json`, kept
+    since 2026-12-03), else the workouts pushed or skipped that day (`state/workouts/<date>.json`,
+    since 2026-11-23; a queued one never went out and doesn't count), else "no plan on record".
+  - **Matching:** a pushed workout paired with an activity uses Intervals.icu's compliance %
+    (and the workout's own length); otherwise an activity of the same kind, then of the same
+    sport, measured in minutes against the planned range (inside it = 100%). All activities of a
+    sport count together when the day has one planned session of it (a ride saved as two files).
+  - **Grades:** done 80-130% (green), more >130% (blue), partly 50-79% (amber), short 1-49%
+    (orange), skipped (red), easier (violet: an easy session of the sport instead of the hard
+    one). Activities that match nothing show as extra.
 
 ### 4.6d Thresholds and the test calendar (`core/thresholds.py`, `core/testing.py`)
 
@@ -987,7 +999,7 @@ still fits; the athlete approves each change.
 | `.env.example` | The names of every environment variable (DB URLs, Intervals.icu, Garmin, Gemini, Ollama, Withings, Strava, Telegram, optional settings) with no values | The template for the real `.env`; documents what must be configured |
 | `.gitignore` | Excludes secrets, tokens, `logs/`, `state/`, `venv/`, `web/node_modules`, `web/dist` | Keeps credentials and runtime data out of GitHub |
 | `ARCHITECTURE.md` | This document | The map of the system |
-| `tests/` | pytest suite (249 tests): the 7-day plan (spacing, adapting, two sessions on one day, readiness, availability, tests, long-run growth, compliance), readiness/target/injury rules, the morning wait for last night's data, today's locked plan (decided once, changed only by worse readiness or availability, the message version) and the readiness trim written into the plan's text, the midday log, the twice-weekly resting HR, the weekly review (menu, validation, apply once, expiry), the dated comeback ramp, the plan-relative form lines and strain-gated monotony, workout text, queued pushes after the morning check and the pinned-session checker, the gym log, progression levels, the progress check, durability, the aerobic Build gate and the FTP rule, workout fueling, impact load, the Strava facts line, the illness early warning and the check-in, the Telegram outbox (notifications and replies in the coach's context), dashboard chat jobs (an answer survives a dropped connection), the test calendar and the thresholds (DFA-alpha1, LT1, Zone 2, critical speed), daily carbs, the low-energy check, the weight (last weigh-in, each sent once), goals, the adjustment review and the device check. Everything the code would read is patched in - no database, files or APIs | Changing one rule can't quietly break another; run before every commit |
+| `tests/` | pytest suite (256 tests): the 7-day plan (spacing, adapting, two sessions on one day, readiness, availability, tests, long-run growth, compliance), readiness/target/injury rules, the morning wait for last night's data, today's locked plan (decided once, changed only by worse readiness or availability, the message version) and the readiness trim written into the plan's text, the midday log, the twice-weekly resting HR, the weekly review (menu, validation, apply once, expiry), the dated comeback ramp, the plan-relative form lines and strain-gated monotony, workout text, queued pushes after the morning check and the pinned-session checker, the gym log, progression levels, the progress check, durability, the aerobic Build gate and the FTP rule, workout fueling, impact load, the Strava facts line, the illness early warning and the check-in, the Telegram outbox (notifications and replies in the coach's context), dashboard chat jobs (an answer survives a dropped connection), the test calendar and the thresholds (DFA-alpha1, LT1, Zone 2, critical speed), daily carbs, the low-energy check, the weight (last weigh-in, each sent once), goals, the adjustment review and the device check, the last 7 days (planned vs done, grades). Everything the code would read is patched in - no database, files or APIs | Changing one rule can't quietly break another; run before every commit |
 | `requirements-dev.txt` | pytest | Test runner only |
 | `requirements.txt` | Pinned Python dependencies (FastAPI, LangGraph/LangChain, Ollama + Gemini bindings, psycopg2, python-telegram-bot…) | Makes the `venv` reproducible |
 | `app.py` | The FastAPI app: serves the React dashboard and PWA files, the `/classic` chat page, `/chat` SSE streaming and `/sync-data`; includes the `/api` router and the login (`core/web_auth.py`) | The main web process and the target of the 30-min sync cron |
@@ -1064,6 +1076,7 @@ still fits; the athlete approves each change.
 | `resting_hr.py` | Sets the Intervals.icu resting HR to the watch's 7-day median on Mondays and Thursdays, §4.3 | HR-based loads (and form) stop being re-scored daily |
 | `testing.py` | The test calendar: FTP test at the end of a recovery week, CS test as the first quality run after it, by the long-term plan (§4.6d) | Tests land where they are worth most and move with the plan |
 | `thresholds.py` | LT1 from DFA-alpha1 (chest-strap RR data), Zone 2 from it, critical speed from a CS test; `state/thresholds.json` (§4.6d) | Zones from the athlete's own physiology, not fixed % of FTP |
+| `last_week.py` | The last 7 days: each planned session against what was done, with a grade (§4.6b) | The dashboard's planned-vs-done view |
 | `schedule.py` | The rolling 7-day plan: lays out what's left of the week's session mix around availability, readiness (written into day 1's text), return to training and the hard/easy rules, with concrete targets; keeps today's locked plan | One day-by-day plan for the coach, dashboard and Telegram; adapts after every sync |
 | `strava_notes.py` | Builds, merges and posts Strava coach notes for every activity type (facts + a funny Gemini comment: planned vs done and the training benefit), with privacy rules and `#nocoach` | The public coach voice on Strava |
 | `notify.py` | Sends a plain Telegram message from scripts and timers, recorded in the outbox | Alerts from the health check, sync check and name sync |
@@ -1164,6 +1177,7 @@ still fits; the athlete approves each change.
 | `src/components/WeeklyChart.tsx` | Weekly load by sport against the plan target | Load versus plan |
 | `src/components/WorkoutCard.tsx` | The next training day's structured workouts with Push / Skip / Remove (Intervals.icu) | Send a workout to the calendar from the dashboard |
 | `src/components/WeekAheadCard.tsx` | The next 7 days: sessions per day with targets, pinned and hard sessions marked, dropped filler | The day-by-day plan |
+| `src/components/LastWeekCard.tsx` | The last 7 days: each planned session coloured by how much of it was done, extras dashed, a legend | What was done of the plan, at a glance |
 | `src/components/PlanCard.tsx` | Upcoming weeks: phase, load range, planned vs done sessions, cycling/dual focus toggle | The training plan view and focus switch |
 | `src/components/InjuryCard.tsx` | Injury findings by severity, expandable, "ask about this" | Risk visibility |
 | `src/components/RaceCard.tsx` | Next race: countdown, course, weather, predicted time, goal | Race focus |

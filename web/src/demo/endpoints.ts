@@ -170,6 +170,42 @@ function weekAhead() {
   return { generated: today.toISOString(), focus: state.focus.mode, readiness: "green", running_limit: "none", done_today: [], weeks: [], days, dropped: [] };
 }
 
+// The demo's last 7 days: [sport, title, detail, done minutes (0 = skipped), Intervals.icu compliance or null]
+const DEMO_PAST: [string, string, string, number, number | null][][] = [
+  [["ride", "Long ride", "120-135 min Zone 2", 140, 104]],
+  [],
+  [["ride", "Bike quality", "Threshold 3x10 min, 5 min easy between (~65 min)", 66, 97], ["gym", "Gym - heavy legs", "40-45 min", 0, null]],
+  [["run", "Easy run", "35-45 min easy", 30, null]],
+  [["ride", "Easy ride", "60-75 min Zone 2", 95, null]],
+  [["run", "Quality run", "Tempo 2x12 min (~45-50 min)", 20, 41]],
+  [["gym", "Gym - upper body + core", "30-40 min", 35, null]],
+];
+
+function grade(pct: number) {
+  return pct > 130 ? "more" : pct >= 80 ? "done" : pct >= 50 ? "partial" : pct > 0 ? "short" : "skipped";
+}
+
+function lastWeek() {
+  const counts: Record<string, number> = {};
+  const days = DEMO_PAST.map((sessions, i) => {
+    const d = addDays(TODAY, i - 7);
+    return {
+      date: iso(d), weekday: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getDay()], source: "plan", status: "available", off: false,
+      extra: [], minutes_done: sessions.reduce((a, s) => a + s[3], 0),
+      sessions: sessions.map(([sport, title, detail, mins, compliance]) => {
+        const lo = Number(/(\d+)(?:-\d+)? min/.exec(detail)?.[1] ?? 60);
+        const pct = compliance ?? (mins ? Math.round((100 * mins) / lo) : 0);
+        const g = grade(pct);
+        counts[g] = (counts[g] ?? 0) + 1;
+        return { kind: title, sport, title, detail, hard: false, pct, grade: g, how: mins ? (compliance ? "intervals" : "kind") : null,
+          planned_min: null, done: mins ? [{ name: title, sport, minutes: mins, kind: title, as: title }] : [] };
+      }),
+    };
+  });
+  const planned = Object.values(counts).reduce((a, b) => a + b, 0);
+  return { from: days[0].date, to: days[6].date, days, counts, planned, done: (counts.done ?? 0) + (counts.more ?? 0), extra: 0 };
+}
+
 const DEMO_WORKOUTS = [
   { kind: "bike_q", sport: "ride", title: "Bike quality", name: "Sweet spot 3x12 min (AI coach)", type: "Ride", moving_time_sec: 4560, structured: true,
     description: "Warmup\n- 15m Ramp 50-75% 90rpm\n\nMain set 3x\n- 12m 88-94%\n- Easy 5m 55%\n\nCooldown\n- 10m 50%" },
@@ -324,6 +360,7 @@ export async function handle(method: string, url: URL, body: Record<string, unkn
     if (path === "/api/weekly") return weekly(num("weeks", 12));
     if (path === "/api/plan") return plan(num("weeks", 8));
     if (path === "/api/week-ahead") return weekAhead();
+    if (path === "/api/last-week") return lastWeek();
     if (path === "/api/workouts") return workoutDay();
     if (path === "/api/next-session") return nextSession();
     if (path === "/api/focus") return { ...state.focus, options: { cycling: "Cycling focus", dual: "Dual-sport (bike + run)" } };

@@ -302,6 +302,51 @@ export interface WeekAhead {
   dropped: { week: string; session: string }[];
 }
 
+/** core/last_week.py: done 80-130%, more >130%, partial 50-79%, short 1-49%, skipped 0, easier (easy instead of hard). */
+export type PastGrade = "done" | "more" | "partial" | "short" | "skipped" | "easier";
+
+export interface PastActivity {
+  name: string | null;
+  sport: WeekSport | null;
+  minutes: number | null;
+  kind: string | null;
+  as: string | null;
+}
+
+export interface PastSession {
+  kind: string;
+  sport: WeekSport;
+  title: string;
+  detail: string;
+  hard: boolean;
+  done: PastActivity[];
+  pct: number | null;
+  grade: PastGrade;
+  how: "intervals" | "kind" | "sport" | null;
+  planned_min: [number, number] | null;
+}
+
+export interface PastDay {
+  date: string;
+  weekday: string;
+  source: "plan" | "workouts" | null;
+  status: string | null;
+  off: boolean;
+  sessions: PastSession[];
+  extra: PastActivity[];
+  minutes_done: number;
+}
+
+export interface LastWeek {
+  from: string;
+  to: string;
+  days: PastDay[];
+  counts: Partial<Record<PastGrade, number>>;
+  planned: number;
+  done: number;
+  extra: number;
+}
+
 export type WorkoutStatus = "draft" | "queued" | "pushed" | "skipped";
 
 export interface Workout {

@@ -147,6 +147,13 @@ def week_ahead():
     return _cached("week_ahead", 60, build_schedule)
 
 
+@router.get("/last-week")
+def last_week_view():
+    """The last 7 days: each planned session against what was done (core/last_week.py)."""
+    from core import last_week
+    return _cached("last_week", 60, last_week.build)
+
+
 @router.get("/workouts")
 async def get_workouts(day: str | None = None):
     """Structured workouts for a day (default: the plan's next training day), core/workouts.py."""
