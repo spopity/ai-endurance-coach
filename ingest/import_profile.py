@@ -4,7 +4,8 @@ LTHR, max HR, resting HR and weight are edited in ONE place (Intervals.icu)
 and every agent uses the same values.
 
 - FTP / LTHR / max HR come from the Ride sport settings.
-- Weight / resting HR come from the athlete record.
+- Resting HR comes from the athlete record; weight is the last Withings weigh-in
+  (core/weight.py), the athlete record's weight only when there is none.
 - eFTP / W' / peak power come from the latest wellness day's sportInfo
   (already imported into daily_metrics), so drift between the set FTP and
   Intervals.icu's estimate can be flagged. eFTP never overwrites FTP.
@@ -23,6 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
+from core import weight  # noqa: E402
 from core.db import load_env  # noqa: E402
 
 BASE_URL = "https://intervals.icu"
@@ -74,7 +76,7 @@ def sync_profile() -> dict:
                 "fthr": ride.get("lthr"),
                 "max_hr": ride.get("max_hr"),
                 "resting_hr": athlete.get("icu_resting_hr"),
-                "weight_kg": athlete.get("icu_weight"),
+                "weight_kg": (last[1] if (last := weight.latest(cur)) else athlete.get("icu_weight")),
                 **_latest_eftp(cur),
             }
             # Never blank out a value Intervals.icu doesn't currently provide.

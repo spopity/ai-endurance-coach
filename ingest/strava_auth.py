@@ -1,7 +1,8 @@
 """
 One-time OAuth setup for Strava (the settings-page access token only has the
 `read` scope, which can't list activities). Requests `activity:read_all` (name
-sync) and `activity:write` (coach notes in activity descriptions).
+sync), `activity:write` (coach notes in activity descriptions) and `profile:write`
+(the Withings weigh-ins become the Strava weight, core/weight.py).
 
 Prerequisite: an app at https://www.strava.com/settings/api with
 Authorization Callback Domain = localhost, and its Client ID / Client Secret
@@ -26,7 +27,7 @@ from core.db import load_env  # noqa: E402
 
 TOKEN_PATH = os.path.join(ROOT, "state", "strava_tokens.json")
 REDIRECT_URI = "http://localhost"
-SCOPE = "activity:read_all,activity:write"
+SCOPE = "activity:read_all,activity:write,profile:write"   # profile:write: the weigh-ins (core/weight.py)
 
 
 def main():
@@ -52,10 +53,11 @@ def main():
         print("\n=== STEP 1: AUTHORIZE ===")
         print("Open this exact link in your web browser:\n")
         print(auth_url)
-        print("\nLog in and click 'Authorize' - keep ALL boxes ticked: viewing your private activities, and")
-        print("uploading activities to Strava (that permission also covers editing descriptions).")
+        print("\nLog in and click 'Authorize' - keep ALL boxes ticked: viewing your private activities,")
+        print("uploading activities to Strava (that permission also covers editing descriptions), and")
+        print("updating your profile (your weight, from the Withings weigh-ins).")
         print("Your browser will redirect to a broken page (localhost). This is NORMAL.")
-        print("Look at the URL bar - it will look like: http://localhost/?state=&code=YOUR_CODE&scope=read,activity:write,activity:read_all")
+        print("Look at the URL bar - it will look like: http://localhost/?state=&code=YOUR_CODE&scope=read,activity:write,activity:read_all,profile:write")
         code = input("\nPaste the YOUR_CODE value here: ").strip()
 
     print("\nExchanging code for tokens...")

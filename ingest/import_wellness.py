@@ -41,7 +41,7 @@ UPSERT_SQL = """
         soreness = EXCLUDED.soreness, fatigue = EXCLUDED.fatigue, stress = EXCLUDED.stress,
         mood = EXCLUDED.mood, motivation = EXCLUDED.motivation, readiness = EXCLUDED.readiness,
         injury = EXCLUDED.injury,
-        weight_kg = EXCLUDED.weight_kg, body_fat_pct = EXCLUDED.body_fat_pct,
+        weight_kg = COALESCE(EXCLUDED.weight_kg, daily_metrics.weight_kg), body_fat_pct = EXCLUDED.body_fat_pct,
         kcal_consumed = EXCLUDED.kcal_consumed,
         comments = EXCLUDED.comments, sport_info = EXCLUDED.sport_info,
         raw_payload = EXCLUDED.raw_payload, updated_at = now()

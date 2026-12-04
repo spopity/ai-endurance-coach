@@ -17,6 +17,7 @@ from ingest.import_intervals import sync_activities
 from ingest.import_wellness import sync_wellness
 from ingest.import_garmin import sync_garmin
 from ingest.import_profile import sync_profile
+from ingest.import_withings import sync_weight
 
 logger = logging.getLogger("AI_COACH_V1.chat")
 
@@ -24,6 +25,7 @@ logger = logging.getLogger("AI_COACH_V1.chat")
 # backfill (365 days) is a one-off - run ingest/import_intervals.py and
 # import_wellness.py directly with --days for that.
 SYNC_WINDOW_DAYS = 5
+WEIGHT_SYNC_DAYS = 30   # weigh-ins are every week or two, not daily
 
 AGENT_DISPLAY_NAMES = {
     "supervisor": "Supervisor",
@@ -115,8 +117,8 @@ def ask_supervisor_sync(
 
 
 async def run_sync(days: int = SYNC_WINDOW_DAYS) -> str:
-    """Pulls the last `days` of activities + wellness from Intervals.icu and health data from
-    Garmin. Returns a one-line summary."""
+    """Pulls the last `days` of activities + wellness from Intervals.icu, health data from Garmin
+    and the weigh-ins from Withings. Returns a one-line summary."""
     with trigger("sync"):  # to_thread copies the context, so the worker threads inherit the tag
         activities_result, wellness_result = await asyncio.gather(
             asyncio.to_thread(sync_activities, days),
@@ -135,6 +137,16 @@ async def run_sync(days: int = SYNC_WINDOW_DAYS) -> str:
     except Exception as e:
         logger.warning(f"Garmin sync failed: {e}")
         parts.append("Garmin health: sync failed")
+    try:
+        # Before the profile: the last weigh-in is the profile weight (core/weight.py). A weigh-in is
+        # sent on to Intervals.icu and Strava once.
+        with trigger("sync"):
+            weighins = await asyncio.to_thread(sync_weight, WEIGHT_SYNC_DAYS)
+        if weighins["pushed"]:
+            parts.append("Weight: " + "; ".join(weighins["pushed"]))
+    except Exception as e:
+        logger.warning(f"Withings sync failed: {e}")
+        parts.append("Withings: sync failed")
     try:
         with trigger("sync"):
             profile = await asyncio.to_thread(sync_profile)

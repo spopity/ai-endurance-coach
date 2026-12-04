@@ -62,8 +62,8 @@ the rules that depart from expert practice, is in `EVIDENCE.md`.
   `CLAUDE_CODE_OAUTH_TOKEN`): the default for the Coach, Twin, Racing and History chat answers.
   Same chat tools as Gemini (`core/claude_agent.py`). Gemini can be picked per chat, steps in when a Claude call
   fails, and is used whenever no Claude token is set.
-- **Strava**: activity names (read) and coach notes in descriptions (write).
-- **Withings**: body weight.
+- **Strava**: activity names (read), coach notes in descriptions (write) and the athlete's weight (write, `profile:write`).
+- **Withings**: body weight - the last weigh-in is the weight everywhere and is sent on to Intervals.icu and Strava (`core/weight.py`).
 - **Open-Meteo**: race-day weather (free, no key).
 - **Telegram**: the bot API.
 
@@ -110,9 +110,23 @@ These recurring ideas explain most of the code:
   sleeping HR) and SpO2; sleep and HRV come in 28-day ranges. A day Garmin has no data
   for is never written, so older history stays. A Garmin failure doesn't stop the
   Intervals.icu sync.
-- `ingest/import_profile.py` syncs FTP, LTHR, max HR, resting HR, weight and the latest
+- `ingest/import_profile.py` syncs FTP, LTHR, max HR, resting HR and the latest
   eFTP into `athlete_profile`, so these values are edited in one place (Intervals.icu).
-- `core/chat.run_sync()` runs all four in-process. It is called by `/sync-data` (cron),
+- **Weight** (`core/weight.py`, since 2026-12-04): the athlete weighs in on a Withings scale every
+  week or two, so the last weigh-in is the weight until the next one.
+  - `ingest/import_withings.py` stores the weigh-ins of the last 30 days in `daily_metrics.weight_kg`
+    (the athlete's local day) and writes the last one into `athlete_profile.weight_kg`.
+    `import_profile` uses it too; Intervals.icu's own weight is only the fallback with no weigh-in.
+  - Each new weigh-in is sent once to Intervals.icu (that day's wellness weight; Intervals.icu then
+    updates its athlete weight) and the last one to Strava (`PUT /athlete`, needs `profile:write`
+    from `ingest/strava_auth.py`). What was sent is in `state/weight_push.json`; a failed send is
+    retried on the next sync.
+  - The Intervals.icu wellness import never blanks a weigh-in (most days have no weight there).
+    Before this fix, every sync overwrote the recent weigh-ins with empty values, so the coach
+    only saw them between the 04:00 Withings sync and the next sync.
+  - The Withings access token is reused while valid and refreshed under a lock: the refresh token
+    rotates, and the bot, dashboard and nightly job sync at different times.
+- `core/chat.run_sync()` runs all five (Withings included) in-process. It is called by `/sync-data` (cron),
   the dashboard and Telegram `/sync` buttons, and before the morning briefing.
 - `scripts/check_intervals_sync.py` reconciles the last 15 days every night (`--full` for the whole history). Late
   uploads (a holiday synced a week later) fall outside the 5-day window otherwise.
@@ -881,7 +895,7 @@ The plan ramps the load and readiness checks it is absorbed; these two close the
   - **Load:** CTL now vs 28 days ago.
   - **Flag ("watch"):** weight down 1.5%+ while CTL rose 3+, or down 2.5%+ alone. HRV under its normal is added as a second sign, never as a trigger.
   - **What a flag does:** the daily carbs move to the top of their range, a Telegram message goes out when the flag starts and when it clears (state in `state/energy.json`), and the coach sees it. Readiness is untouched.
-  - **Weigh-ins:** synced nightly from Withings (`ingest/import_withings.py`, last 30 days).
+  - **Weigh-ins:** synced from Withings with every sync and nightly (`ingest/import_withings.py`, last 30 days, §3).
 
 ### 4.14 Goals (`core/goals.py`)
 
@@ -973,7 +987,7 @@ still fits; the athlete approves each change.
 | `.env.example` | The names of every environment variable (DB URLs, Intervals.icu, Garmin, Gemini, Ollama, Withings, Strava, Telegram, optional settings) with no values | The template for the real `.env`; documents what must be configured |
 | `.gitignore` | Excludes secrets, tokens, `logs/`, `state/`, `venv/`, `web/node_modules`, `web/dist` | Keeps credentials and runtime data out of GitHub |
 | `ARCHITECTURE.md` | This document | The map of the system |
-| `tests/` | pytest suite (244 tests): the 7-day plan (spacing, adapting, two sessions on one day, readiness, availability, tests, long-run growth, compliance), readiness/target/injury rules, the morning wait for last night's data, today's locked plan (decided once, changed only by worse readiness or availability, the message version) and the readiness trim written into the plan's text, the midday log, the twice-weekly resting HR, the weekly review (menu, validation, apply once, expiry), the dated comeback ramp, the plan-relative form lines and strain-gated monotony, workout text, queued pushes after the morning check and the pinned-session checker, the gym log, progression levels, the progress check, durability, the aerobic Build gate and the FTP rule, workout fueling, impact load, the Strava facts line, the illness early warning and the check-in, the Telegram outbox (notifications and replies in the coach's context), dashboard chat jobs (an answer survives a dropped connection), the test calendar and the thresholds (DFA-alpha1, LT1, Zone 2, critical speed), daily carbs, the low-energy check, goals, the adjustment review and the device check. Everything the code would read is patched in - no database, files or APIs | Changing one rule can't quietly break another; run before every commit |
+| `tests/` | pytest suite (249 tests): the 7-day plan (spacing, adapting, two sessions on one day, readiness, availability, tests, long-run growth, compliance), readiness/target/injury rules, the morning wait for last night's data, today's locked plan (decided once, changed only by worse readiness or availability, the message version) and the readiness trim written into the plan's text, the midday log, the twice-weekly resting HR, the weekly review (menu, validation, apply once, expiry), the dated comeback ramp, the plan-relative form lines and strain-gated monotony, workout text, queued pushes after the morning check and the pinned-session checker, the gym log, progression levels, the progress check, durability, the aerobic Build gate and the FTP rule, workout fueling, impact load, the Strava facts line, the illness early warning and the check-in, the Telegram outbox (notifications and replies in the coach's context), dashboard chat jobs (an answer survives a dropped connection), the test calendar and the thresholds (DFA-alpha1, LT1, Zone 2, critical speed), daily carbs, the low-energy check, the weight (last weigh-in, each sent once), goals, the adjustment review and the device check. Everything the code would read is patched in - no database, files or APIs | Changing one rule can't quietly break another; run before every commit |
 | `requirements-dev.txt` | pytest | Test runner only |
 | `requirements.txt` | Pinned Python dependencies (FastAPI, LangGraph/LangChain, Ollama + Gemini bindings, psycopg2, python-telegram-bot…) | Makes the `venv` reproducible |
 | `app.py` | The FastAPI app: serves the React dashboard and PWA files, the `/classic` chat page, `/chat` SSE streaming and `/sync-data`; includes the `/api` router and the login (`core/web_auth.py`) | The main web process and the target of the 30-min sync cron |
@@ -1045,6 +1059,7 @@ still fits; the athlete approves each change.
 | `today.py` | Today's plan, decided once at the morning check and locked (`state/today/<date>.json`); `check()` changes it only on worse readiness or an availability change, with a version and a reason | Every channel shows the same session all day (§4.5b) |
 | `strava.py` | A minimal Strava client: token refresh, list/get/update activities, scope check | Used by name sync and coach notes |
 | `workouts.py` | Turns a plan day's sessions into Intervals.icu workout text (power % FTP, HR zones, reps trimmed for amber / short days) and pushes, updates or removes them on the Intervals.icu calendar | Workouts on the watch / Zwift with one tap, never without it |
+| `weight.py` | The last weigh-in as the profile weight; sends new weigh-ins to Intervals.icu (wellness) and Strava (athlete), once each | One weight everywhere, measured not typed |
 | `weekly_review.py` | The weekly review: facts from code, a summary and up to 3 proposals from a fixed menu by the AI, applied only on the athlete's tap, §4.17 | The plan itself gets a weekly second look, with the athlete deciding |
 | `resting_hr.py` | Sets the Intervals.icu resting HR to the watch's 7-day median on Mondays and Thursdays, §4.3 | HR-based loads (and form) stop being re-scored daily |
 | `testing.py` | The test calendar: FTP test at the end of a recovery week, CS test as the first quality run after it, by the long-term plan (§4.6d) | Tests land where they are worth most and move with the plan |
@@ -1064,10 +1079,10 @@ still fits; the athlete approves each change.
 | `import_intervals.py` | Fetch and upsert activities (`sync_activities`); runnable as a backfill | Activity sync |
 | `import_wellness.py` | Fetch and upsert Intervals.icu wellness days (`sync_wellness`); runnable as a backfill | Fitness-model sync |
 | `import_garmin.py` | Garmin Personal API: shared token from the API key, fetch, map (`map_day`) and upsert health days (`sync_garmin`), committed per 28-day chunk; `--days N` or `--start YYYY-MM-DD` backfills and resumes | Every health metric (sleep, HRV, RHR, stress, Body Battery, SpO2...) |
-| `import_profile.py` | Sync FTP/LTHR/max HR/resting HR/weight and the latest eFTP into `athlete_profile` | One place to edit thresholds |
-| `import_withings.py` | Fetch Withings weight measurements into `daily_metrics.weight_kg` | Body-weight history |
+| `import_profile.py` | Sync FTP/LTHR/max HR/resting HR and the latest eFTP into `athlete_profile`; weight is the last weigh-in, Intervals.icu's only without one | One place to edit thresholds |
+| `import_withings.py` | Fetch Withings weigh-ins into `daily_metrics.weight_kg`, make the last one the profile weight and send new ones to Intervals.icu / Strava (`--no-push` to skip) | Body-weight history and the one current weight |
 | `withings_auth.py` | One-time interactive Withings OAuth that writes `state/withings_tokens.json` | Setup only |
-| `strava_auth.py` | One-time Strava OAuth (read_all + write scopes) that writes `state/strava_tokens.json` | Setup only; required for names and notes |
+| `strava_auth.py` | One-time Strava OAuth (read_all, activity write and profile write scopes) that writes `state/strava_tokens.json` | Setup only; required for names, notes and the weight |
 | `_sample_wellness.json` | A synthetic example Intervals.icu wellness payload | Reference for the wellness field mapping |
 
 ### `scripts/`: maintenance and timers
@@ -1167,7 +1182,7 @@ still fits; the athlete approves each change.
 | `.env` | Real secrets and settings (see `.env.example`) |
 | `credentials.json`, `token.json` | Google Calendar OAuth (life agent) |
 | `state/strava_tokens.json`, `state/withings_tokens.json` | OAuth tokens written by the auth scripts and refreshed by the app |
-| `state/` | `telegram_bot.pickle` (chat memory, previews, settings), `intervals_health.json` (last API state), `garmin_token.json` (the current 24 h Garmin token, chmod 600), `availability.json` (days off / limited days, §4.11), `plan_today.json` (today's sessions, kept once training starts, §4.6b), `today/<date>.json` (today's locked plan, its versions and the Telegram message showing it, §4.5b), `telegram_outbox/<date>.jsonl` (every Telegram message sent, 3 days, §4.10), `chat_jobs/<id>.json` (finished dashboard chat answers, 2 days, §4.10), `readiness_morning.json` (the morning verdict that holds for the day, §4.3), `readiness_log.jsonl` (morning vs 13:00 verdict, §4.3), `resting_hr_set.json` (the resting HR last set in Intervals.icu, §4.3), `goals.json` + `goals_status.json` (§4.14), `energy.json` (§4.13), `markers.jsonl` + `adjustments.jsonl` + `reviews/` (§4.15), `workouts/<date>.json` (workouts pushed to Intervals.icu, §4.6c), `workouts/pinned.json` (pinned sessions converted to steps), `health_alerts.json` (open problems of the hourly health check), `thresholds.json` + `dfa_windows.json` (LT1 / critical speed and the per-activity DFA-alpha1 windows, §4.6d), `backup_nas.json` (last copy to the NAS), `daily_metrics_health_before_garmin.csv` (the Intervals.icu health values replaced by Garmin on 2026-10-25) |
+| `state/` | `telegram_bot.pickle` (chat memory, previews, settings), `intervals_health.json` (last API state), `garmin_token.json` (the current 24 h Garmin token, chmod 600), `availability.json` (days off / limited days, §4.11), `plan_today.json` (today's sessions, kept once training starts, §4.6b), `today/<date>.json` (today's locked plan, its versions and the Telegram message showing it, §4.5b), `telegram_outbox/<date>.jsonl` (every Telegram message sent, 3 days, §4.10), `chat_jobs/<id>.json` (finished dashboard chat answers, 2 days, §4.10), `readiness_morning.json` (the morning verdict that holds for the day, §4.3), `readiness_log.jsonl` (morning vs 13:00 verdict, §4.3), `resting_hr_set.json` (the resting HR last set in Intervals.icu, §4.3), `goals.json` + `goals_status.json` (§4.14), `energy.json` (§4.13), `weight_push.json` (weigh-ins sent to Intervals.icu / Strava, §3), `markers.jsonl` + `adjustments.jsonl` + `reviews/` (§4.15), `workouts/<date>.json` (workouts pushed to Intervals.icu, §4.6c), `workouts/pinned.json` (pinned sessions converted to steps), `health_alerts.json` (open problems of the hourly health check), `thresholds.json` + `dfa_windows.json` (LT1 / critical speed and the per-activity DFA-alpha1 windows, §4.6d), `backup_nas.json` (last copy to the NAS), `daily_metrics_health_before_garmin.csv` (the Intervals.icu health values replaced by Garmin on 2026-10-25) |
 | `logs/` | Rotating logs for each process, plus `sync-cron.log` |
 | `venv/` | The Python virtualenv |
 | `/var/backups/ai-coach/` | Encrypted nightly backups (`db-*.dump.enc`, `state-*.tar.gz.enc`), coach-only (0600) |
