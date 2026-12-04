@@ -13,9 +13,10 @@ const GRADE: Record<PastGrade, { label: string; box: string; chip: string; dot: 
   partial: { label: "Partly", box: "border-amber-400/40 bg-amber-500/[0.08]", chip: "bg-amber-500/20 text-amber-200", dot: "bg-amber-400", hint: "50-79% of the plan" },
   short: { label: "Short", box: "border-orange-400/40 bg-orange-500/[0.08]", chip: "bg-orange-500/20 text-orange-200", dot: "bg-orange-400", hint: "under half of the plan" },
   easier: { label: "Easier", box: "border-violet-400/40 bg-violet-500/[0.08]", chip: "bg-violet-500/20 text-violet-200", dot: "bg-violet-400", hint: "an easy session instead of the hard one" },
+  pending: { label: "To do", box: "border-slate-400/40 bg-white/[0.03]", chip: "bg-slate-500/25 text-slate-300", dot: "bg-slate-400", hint: "later today" },
   skipped: { label: "Skipped", box: "border-red-400/40 bg-red-500/[0.08]", chip: "bg-red-500/20 text-red-200", dot: "bg-red-400", hint: "nothing of that sport done" },
 };
-const ORDER: PastGrade[] = ["done", "more", "partial", "easier", "short", "skipped"];
+const ORDER: PastGrade[] = ["done", "more", "partial", "easier", "short", "skipped", "pending"];
 
 function dayLabel(iso: string) {
   const d = new Date(iso + "T00:00:00");
@@ -44,7 +45,7 @@ function Session({ s }: { s: PastSession }) {
         {s.pct != null && s.grade !== "skipped" ? ` ${Math.round(s.pct)}%` : ""}
       </span>
       <p className="mt-0.5 text-[11px] text-slate-400">
-        {s.done.length ? `${mins} min` : "Not done"}
+        {s.done.length ? `${mins} min` : s.grade === "pending" ? "Not done yet" : "Not done"}
         {plan ? ` of ${plan} min` : ""}
         {s.done.length === 1 && s.done[0].as && s.done[0].as !== s.title ? ` · done as ${s.done[0].as.toLowerCase()}` : ""}
       </p>
@@ -52,7 +53,8 @@ function Session({ s }: { s: PastSession }) {
   );
 }
 
-/** The last 7 days: each planned session against what was done (core/last_week.py). */
+/** The last 7 days: each planned session against what was done (core/last_week.py). Today joins
+ * (as the last day) once something was done today. */
 export function LastWeekCard({ refreshKey }: { refreshKey: number }) {
   const [data, setData] = useState<LastWeek | null>(null);
   const [failed, setFailed] = useState(false);
@@ -69,7 +71,7 @@ export function LastWeekCard({ refreshKey }: { refreshKey: number }) {
         data && data.planned > 0 && (
           <span className="text-[11px] text-slate-500">
             {data.done} of {data.planned} planned sessions done
-            {ORDER.filter((k) => k !== "done" && k !== "more" && data.counts[k]).map((k) => ` · ${data.counts[k]} ${GRADE[k].label.toLowerCase()}`).join("")}
+            {ORDER.filter((k) => k !== "done" && k !== "more" && data.counts[k]).map((k) => ` · ${data.counts[k]} ${GRADE[k].label.toLowerCase()}${k === "pending" ? " today" : ""}`).join("")}
             {data.extra ? ` · ${data.extra} extra` : ""}
           </span>
         )
@@ -83,10 +85,15 @@ export function LastWeekCard({ refreshKey }: { refreshKey: number }) {
         <>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
             {data.days.map((d) => (
-              <div key={d.date} className={`rounded-xl border border-white/[0.05] bg-white/[0.02] p-2.5 ${d.off ? "opacity-50" : ""}`}>
+              <div
+                key={d.date}
+                className={`rounded-xl border p-2.5 ${
+                  d.today ? "border-orange-400/30 bg-orange-500/[0.06]" : "border-white/[0.05] bg-white/[0.02]"
+                } ${d.off ? "opacity-50" : ""}`}
+              >
                 <div className="mb-1.5 flex items-baseline justify-between gap-2">
                   <span className="text-xs font-semibold text-slate-200">
-                    {d.weekday} <span className="font-normal text-slate-500">{dayLabel(d.date)}</span>
+                    {d.today ? "Today" : d.weekday} <span className="font-normal text-slate-500">{dayLabel(d.date)}</span>
                   </span>
                   {d.minutes_done > 0 && <span className="text-[10px] text-slate-500">{d.minutes_done} min</span>}
                 </div>

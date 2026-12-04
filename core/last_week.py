@@ -20,7 +20,8 @@ A hard session matched only by sport with nothing hard done is "easier". Activit
 "extra".
 
 Grades (the colours of the card): done 80-130%, more >130%, partial 50-79%, short 1-49%,
-skipped 0, easier (see above). 80% is the same line core/schedule uses to count a pushed
+skipped 0, easier (see above); pending for a session of today not done yet. Today is shown once
+something was done today (the 7 days end today then, instead of yesterday). 80% is the same line core/schedule uses to count a pushed
 workout as done.
 """
 import re
@@ -159,9 +160,12 @@ def match_day(sessions: list[dict], pushed: dict, acts: list[dict]) -> tuple[lis
 
 
 def build(today: date | None = None) -> dict:
+    """The 7 days before today - or up to today once something was done today (the window moves
+    one day on; a session of today not done yet is "pending", not skipped)."""
     today = today or today_plan.local_today()
-    start = today - timedelta(days=DAYS)
-    done = _done(start, today - timedelta(days=1))
+    done = _done(today - timedelta(days=DAYS), today)
+    with_today = any(a["day"] == today for a in done)
+    start = today - timedelta(days=DAYS - 1 if with_today else DAYS)
     days, counts = [], {}
     for i in range(DAYS):
         d = start + timedelta(days=i)
@@ -174,16 +178,20 @@ def build(today: date | None = None) -> dict:
             extra = []
         elif plan["source"]:
             sessions, extra = match_day(plan["sessions"], plan["pushed"], acts)
+            if d == today:
+                for s_ in sessions:
+                    if not s_["how"]:
+                        s_.update(grade="pending", pct=None)
         else:
             sessions, extra = [], [_activity(a) for a in acts]
         for s in sessions:
             counts[s["grade"]] = counts.get(s["grade"], 0) + 1
-        days.append({"date": d.isoformat(), "weekday": f"{d:%a}", "source": plan["source"],
+        days.append({"date": d.isoformat(), "weekday": f"{d:%a}", "today": d == today, "source": plan["source"],
                      "status": plan["status"], "off": plan["status"] in NO_TRAINING and not sessions,
                      "sessions": sessions, "extra": extra,
                      "minutes_done": sum(a.get("minutes") or 0 for a in acts)})
     planned = sum(counts.values())
-    return {"from": start.isoformat(), "to": (today - timedelta(days=1)).isoformat(), "days": days,
+    return {"from": start.isoformat(), "to": days[-1]["date"], "days": days,
             "counts": counts, "planned": planned,
             "done": counts.get("done", 0) + counts.get("more", 0),
             "extra": sum(len(d["extra"]) for d in days)}

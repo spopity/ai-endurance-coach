@@ -190,7 +190,7 @@ function lastWeek() {
   const days = DEMO_PAST.map((sessions, i) => {
     const d = addDays(TODAY, i - 7);
     return {
-      date: iso(d), weekday: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getDay()], source: "plan", status: "available", off: false,
+      date: iso(d), weekday: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getDay()], today: false, source: "plan", status: "available", off: false,
       extra: [], minutes_done: sessions.reduce((a, s) => a + s[3], 0),
       sessions: sessions.map(([sport, title, detail, mins, compliance]) => {
         const lo = Number(/(\d+)(?:-\d+)? min/.exec(detail)?.[1] ?? 60);

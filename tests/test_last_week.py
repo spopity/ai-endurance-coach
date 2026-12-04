@@ -72,3 +72,20 @@ def test_build_week(monkeypatch):
     assert day["sessions"][0]["grade"] == "done" and day["source"] == "plan"
     assert out["planned"] == 1 and out["done"] == 1
     assert next(d for d in out["days"] if d["date"] == "2026-11-28")["source"] is None
+
+
+def test_today_shows_once_something_was_done(monkeypatch):
+    today = date(2026, 12, 4)
+    monkeypatch.setattr(L.workouts, "_load", lambda d: {"workouts": {}})
+    plans = {today: {"status": "available", "sessions": [sess("run_q", "run", "Hills 8x60 s (~45 min)"),
+                                                         sess("gym_upper", "gym", "30-40 min")]}}
+    monkeypatch.setattr(L.today_plan, "load", lambda d: plans.get(d))
+    monkeypatch.setattr(L, "_done", lambda start, end: [])
+    out = L.build(today)
+    assert out["to"] == "2026-12-03" and not any(d["today"] for d in out["days"])
+    monkeypatch.setattr(L, "_done", lambda start, end: [{**act("run_q", "run", 39), "day": today}])
+    out = L.build(today)
+    assert out["from"] == "2026-11-28" and out["to"] == "2026-12-04" and len(out["days"]) == 7
+    day = out["days"][-1]
+    assert day["today"] and [s["grade"] for s in day["sessions"]] == ["done", "pending"]
+    assert out["counts"] == {"done": 1, "pending": 1}

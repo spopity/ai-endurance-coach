@@ -302,8 +302,9 @@ export interface WeekAhead {
   dropped: { week: string; session: string }[];
 }
 
-/** core/last_week.py: done 80-130%, more >130%, partial 50-79%, short 1-49%, skipped 0, easier (easy instead of hard). */
-export type PastGrade = "done" | "more" | "partial" | "short" | "skipped" | "easier";
+/** core/last_week.py: done 80-130%, more >130%, partial 50-79%, short 1-49%, skipped 0, easier (easy instead
+ * of hard), pending (today, not done yet). */
+export type PastGrade = "done" | "more" | "partial" | "short" | "skipped" | "easier" | "pending";
 
 export interface PastActivity {
   name: string | null;
@@ -329,6 +330,7 @@ export interface PastSession {
 export interface PastDay {
   date: string;
   weekday: string;
+  today: boolean;
   source: "plan" | "workouts" | null;
   status: string | null;
   off: boolean;
