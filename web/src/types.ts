@@ -179,6 +179,7 @@ export interface TrainingFocus {
   mode: FocusMode;
   since: string | null;
   options: Record<FocusMode, string>;
+  next: { mode: FocusMode; from: string; label: string } | null;
 }
 
 export type ReadinessLevel = "green" | "amber" | "red";

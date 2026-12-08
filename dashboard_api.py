@@ -282,7 +282,8 @@ class FocusRequest(BaseModel):
 @router.get("/focus")
 def focus():
     f = get_focus()
-    return {"mode": f["mode"], "since": f["since"], "options": {k: v["label"] for k, v in FOCUS_MODES.items()}}
+    return {"mode": f["mode"], "since": f["since"], "next": f["next"],
+            "options": {k: v["label"] for k, v in FOCUS_MODES.items()}}
 
 
 @router.post("/focus")

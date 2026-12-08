@@ -146,7 +146,7 @@ const FOCUS_OPTIONS: { label: string; value: FocusMode }[] = [
 ];
 
 const FOCUS_HINT: Record<FocusMode, string> = {
-  cycling: "Coach builds FTP first; running is maintenance only.",
+  cycling: "Coach builds FTP first; running is maintenance only (1 easy run, 2 gym a week).",
   dual: "Winter block: bike and run are both primary. 2-3 runs, 3-4 rides, 2-3 gym a week.",
 };
 
@@ -184,6 +184,11 @@ function FocusSwitch({ onChanged, refreshKey }: { onChanged: () => void; refresh
         {FOCUS_HINT[focus.mode]}
         {focus.since && <span className="text-slate-500"> Since {shortDate(focus.since)}.</span>}
       </span>
+      {focus.next && (
+        <span className="text-[11px] text-sky-300">
+          From {shortDate(focus.next.from)}: {focus.next.label.toLowerCase()} (scheduled).
+        </span>
+      )}
       {error && <span className="text-[11px] text-rose-400">{error}</span>}
     </div>
   );

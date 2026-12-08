@@ -378,10 +378,10 @@ def lever_weeks(start: date, weeks: int = LEVER_WEEKS) -> list[str]:
     """The Mondays of [start, start + weeks) the lever would change (for the proposal's text)."""
     from core.focus import get_focus
     from core.overview import query
-    mode = get_focus()["mode"]
     out = []
     for i in range(weeks):
         monday = start + timedelta(weeks=i)
+        mode = get_focus(monday)["mode"]
         rows = query("""SELECT phase, is_deload, sessions FROM training_blocks
                         WHERE start_date <= %s AND end_date >= %s ORDER BY start_date LIMIT 1;""",
                      (monday + timedelta(days=3), monday + timedelta(days=3)))

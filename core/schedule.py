@@ -176,9 +176,11 @@ def _todo(monday: date, done: list[dict]) -> tuple[dict, list[str]]:
     if len(rides) < rides_left and not n["long_ride"] and s.get("endurance", 0):
         rides.append("long_ride")
     rides += ["ride"] * (rides_left - len(rides))
-    if runs_left and not n["run_q"] and phase in QUALITY_PHASES and not deload:
+    # One run a week (cycling focus, 2026-12-08): maintenance - an easy run, not a quality or long run.
+    maintenance = s.get("run", 0) <= 1
+    if runs_left and not n["run_q"] and phase in QUALITY_PHASES and not deload and not maintenance:
         runs.append("run_q")
-    if len(runs) < runs_left and not n["long_run"]:
+    if len(runs) < runs_left and not n["long_run"] and not maintenance:
         runs.append("long_run")
     runs += ["run"] * (runs_left - len(runs))
     if gym_left and not n["gym_legs"]:

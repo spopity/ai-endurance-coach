@@ -105,7 +105,7 @@ def week_block(monday: date) -> dict | None:
     """, (monday + timedelta(days=3), monday + timedelta(days=3)))
     if not rows:
         return None
-    block, mode = rows[0], get_focus()["mode"]
+    block, mode = rows[0], get_focus(monday)["mode"]   # the focus that week will have (a scheduled change)
     block["sessions"] = adjust_sessions(block["sessions"], block["is_deload"], mode, block["phase"])
     try:   # an applied goal-gap lever (core/goals.py): one easy ride -> one more quality ride
         from core.goals import apply_lever
@@ -135,7 +135,6 @@ def upcoming_plan(weeks: int = 8) -> list[dict]:
     """, (this_monday, last_sunday))
     done, load_so_far = week_done(this_monday)
     races = _races_by_week()
-    mode = get_focus()["mode"]
     try:
         from core import testing   # lazy: it reads core.schedule, which imports this module
         tests = testing.calendar(weeks)
@@ -148,6 +147,7 @@ def upcoming_plan(weeks: int = 8) -> list[dict]:
         start = this_monday + timedelta(weeks=i)
         block = next((b for b in blocks if b["start_date"] <= start + timedelta(days=3) <= b["end_date"]), None)
         current = i == 0
+        mode = get_focus(start)["mode"]   # a scheduled focus change shows in its weeks
         out.append({
             "week": start.isoformat(),
             "phase": block["phase"] if block else None,
@@ -159,6 +159,7 @@ def upcoming_plan(weeks: int = 8) -> list[dict]:
                                          start, block, mode) or {}).get(k, 0))
                          for k in SESSION_KINDS} if block else None,
             "why": block["notes"] if block else None,
+            "mode": mode,
             "current": current,
             "done": done if current else None,
             "load": load_so_far if current else None,
