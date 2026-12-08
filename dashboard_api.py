@@ -181,6 +181,41 @@ async def workout_action(day: str, kind: str, action: str):
     return await asyncio.to_thread(workouts.for_day, date.fromisoformat(day))
 
 
+class GearRecord(BaseModel):
+    day: str | None = None       # YYYY-MM-DD, default today
+    note: str = "replaced"       # replaced / checked
+
+
+def _gear_payload() -> dict:
+    from core import gear
+    rows = _query("SELECT max(updated_at) AS at FROM gear;")
+    return {"items": gear.status(), "synced": rows and rows[0]["at"] and rows[0]["at"].isoformat(),
+            "limits": {"shoes": list(gear.SHOE_KM), "chain": gear.CHAIN_KM, "tyres": gear.TYRE_KM}}
+
+
+@router.get("/gear")
+async def get_gear():
+    """Shoes, chains and tyres from the gear on each Strava activity (core/gear.py)."""
+    return await asyncio.to_thread(_gear_payload)
+
+
+@router.post("/gear/{gid}/{part}")
+async def record_gear(gid: str, part: str, body: GearRecord):
+    """A chain / tyres change (or a chain check) - restarts that part's count."""
+    from core import gear
+    if body.note not in ("replaced", "checked"):
+        raise HTTPException(status_code=400, detail="note must be replaced or checked")
+    try:
+        day = date.fromisoformat(body.day) if body.day else None
+        if day and day > date.today():
+            raise ValueError("the date is in the future")
+        await asyncio.to_thread(gear.record, gid, part, day, body.note)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    logger.info(f"Gear {gid}: {part} {body.note} ({body.day or 'today'}) from the dashboard.")
+    return await asyncio.to_thread(_gear_payload)
+
+
 def _next_session_payload() -> dict:
     d = latest_decision()
     try:

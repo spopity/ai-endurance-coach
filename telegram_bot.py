@@ -36,7 +36,7 @@ from core.history import MAX_HISTORY_MESSAGES
 from core.schedule import build as build_schedule, markdown as schedule_markdown
 from core.telegram_format import md_to_telegram_html, split_message
 from core.db import load_env
-from core import availability, feedback, outbox, resting_hr, strava, today as today_plan, workouts
+from core import availability, feedback, gear, outbox, resting_hr, strava, today as today_plan, workouts
 from core.overview import clear_cache
 from core.readiness import freeze_morning, log_midday, night_data
 from core.next_session import (
@@ -83,6 +83,8 @@ COMMANDS = [
      "the day's workouts as structured steps; Push puts one on your Intervals.icu calendar (on to Garmin/Zwift)"),
     ("📅 Plan and training", "briefing", "", "Today's briefing now",
      "today's briefing now (it also arrives every morning)"),
+    ("📅 Plan and training", "gear", "[chain|tyres bike [YYYY-MM-DD]]", "Shoes, chains, tyres - km from Strava",
+     "running shoes, chain and tyres per bike, from the gear on your Strava activities; buttons record a change (or /gear chain addict 2026-10-01)"),
     ("📅 Plan and training", "gym", "squat 80x5x3, rdl 60x8x3", "Log lifts: squat 80x5x3, rdl 60x8x3",
      "log the main lifts (kg x reps x sets, bw = bodyweight); the plan progresses the weights from them"),
     ("📈 Progress and goals", "progress", "", "Am I getting faster? Markers, verdict, goals, levels",
@@ -671,6 +673,17 @@ async def send_proposal(bot, chat_data: dict) -> bool:
     return True
 
 
+async def job_flush_held(context: ContextTypes.DEFAULT_TYPE):
+    """Notifications held overnight (core/notify.py quiet hours) go out once the night is over."""
+    try:
+        from core.notify import flush_held
+        n = await asyncio.to_thread(flush_held)
+        if n:
+            logger.info(f"Sent {n} notification(s) held overnight.")
+    except Exception:
+        logger.error("Sending the held notifications failed", exc_info=True)
+
+
 async def job_today_check(context: ContextTypes.DEFAULT_TYPE):
     """Every TODAY_CHECK_MINUTES: today's locked plan against what may change it (core/today.check -
     the app also runs it after every sync), and the morning message brought up to date."""
@@ -997,6 +1010,59 @@ async def deliver_weekly_review(bot, chat_id: int):
             await bot.send_message(chat_id, text, reply_markup=buttons)
 
 
+def gear_buttons(items: list[dict]) -> InlineKeyboardMarkup | None:
+    rows = [[InlineKeyboardButton(f"{gear.PARTS[i['part']]} done - {g['name'][:18]}", callback_data=f"gear:{g['id']}:{i['part']}")
+             for i in g["items"] if i["part"] in gear.PARTS] for g in items if g["kind"] == "bike"]
+    rows = [r for r in rows if r]
+    return InlineKeyboardMarkup(rows) if rows else None
+
+
+async def cmd_gear(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/gear: the status; /gear chain|tyres <bike words> [YYYY-MM-DD] [checked]: records a change."""
+    args = context.args or []
+    chat_id = update.effective_chat.id
+    try:
+        if args:
+            part = {"chain": "chain", "chains": "chain", "tyre": "tyres", "tyres": "tyres", "tire": "tyres",
+                    "tires": "tyres"}.get(args[0].lower())
+            if not part:
+                await context.bot.send_message(chat_id, "Usage: /gear chain|tyres <bike> [YYYY-MM-DD] [checked]")
+                return
+            day = next((date.fromisoformat(a) for a in args[1:] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", a)), None)
+            note = "checked" if any(a.lower() == "checked" for a in args[1:]) else "replaced"
+            words = [a.lower() for a in args[1:] if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", a) and a.lower() != "checked"]
+            items = await asyncio.to_thread(gear.status)
+            bikes = [g for g in items if g["kind"] == "bike" and all(w in g["name"].lower() for w in words)]
+            if len(bikes) != 1:
+                names = ", ".join(g["name"] for g in items if g["kind"] == "bike")
+                await context.bot.send_message(chat_id, f"Which bike? {names}")
+                return
+            await asyncio.to_thread(gear.record, bikes[0]["id"], part, day, note)
+            await context.bot.send_message(chat_id, f"✅ {bikes[0]['name']}: {part} {note} on {(day or date.today()):%d.%m.%Y}.")
+        items = await asyncio.to_thread(gear.status)
+        await _send_or_edit(context.bot, chat_id, gear.text(items), gear_buttons(items))
+    except Exception as e:
+        logger.error("Gear status failed", exc_info=True)
+        await context.bot.send_message(chat_id, f"❌ Gear status failed: {e}")
+
+
+async def on_gear_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """🔗 Chain done / 🛞 Tyres done: recorded today (replaced); the message is redrawn."""
+    query = update.callback_query
+    if not await button_allowed(update):
+        return
+    _, gid, part = query.data.split(":", 2)
+    try:
+        await asyncio.to_thread(gear.record, gid, part)
+        await query.answer(f"{part.title()} recorded for today.")
+        items = await asyncio.to_thread(gear.status)
+        await _send_or_edit(context.bot, query.message.chat_id, gear.text(items), gear_buttons(items),
+                            query.message.message_id)
+    except Exception as e:
+        logger.error("Gear button failed", exc_info=True)
+        await query.answer(f"Failed: {e}"[:190], show_alert=True)
+
+
 async def cmd_weekly(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await deliver_weekly_review(context.bot, update.effective_chat.id)
 
@@ -1212,6 +1278,8 @@ def main():
     application.add_handler(CallbackQueryHandler(on_weekly_review_button, pattern=r"^wr:"))
     application.add_handler(CommandHandler("workout", cmd_workout, filters=allowed))
     application.add_handler(CommandHandler("gym", cmd_gym, filters=allowed))
+    application.add_handler(CommandHandler("gear", cmd_gear, filters=allowed))
+    application.add_handler(CallbackQueryHandler(on_gear_button, pattern=r"^gear:"))
     application.add_handler(CallbackQueryHandler(on_workout_button, pattern=r"^wo:"))
     application.add_handler(CallbackQueryHandler(on_today_button, pattern=r"^tp:"))
     application.add_handler(CallbackQueryHandler(on_amber_button, pattern=r"^ta:"))
@@ -1233,6 +1301,7 @@ def main():
         now = datetime.now(LOCAL_TZ).time().replace(tzinfo=None)
         if dtime(hh, mm) <= now < dtime(12, 0) and not (today_plan.load() or {}).get("message"):
             application.job_queue.run_once(job_briefing, 60, chat_id=chat_id, name=f"briefing-retry-{chat_id}")
+        application.job_queue.run_repeating(job_flush_held, 600, first=90, name="notify-held")
         application.job_queue.run_repeating(job_today_check, TODAY_CHECK_MINUTES * 60, first=120,
                                             chat_id=chat_id, name=f"today-check-{chat_id}")
         application.job_queue.run_repeating(job_session_feedback, FEEDBACK_EVERY_MINUTES * 60, first=60,

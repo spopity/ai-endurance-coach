@@ -1,0 +1,20 @@
+[Unit]
+Description=AI Coach v1 - gear from Strava: shoes, chains, tyres (core/gear.py)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=coach
+Group=coach
+UMask=0027
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/opt/ai-coach-v1/state /opt/ai-coach-v1/logs /var/lib/coach
+Type=oneshot
+WorkingDirectory=/opt/ai-coach-v1
+ExecStart=/opt/ai-coach-v1/venv/bin/python /opt/ai-coach-v1/scripts/sync_gear.py --notify
+StandardOutput=journal
+StandardError=journal
+SuccessExitStatus=1

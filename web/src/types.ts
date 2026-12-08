@@ -385,3 +385,32 @@ export interface WorkoutDay {
   readiness?: ReadinessLevel;
   workouts: Workout[];
 }
+
+export interface GearPart {
+  part: "shoes" | "chain" | "tyres";
+  km: number;
+  since: string | null;
+  level: "ok" | "due" | "over";
+  limit: number;
+  max: number;
+  note: string | null;
+  outdoor_only?: boolean;
+  text: string;
+}
+
+export interface GearItem {
+  id: string;
+  name: string;
+  kind: "bike" | "shoe";
+  brand: string | null;
+  model: string | null;
+  last_used: string | null;
+  total_km: number;
+  items: GearPart[];
+}
+
+export interface GearStatus {
+  items: GearItem[];
+  synced: string | null;
+  limits: { shoes: [number, number]; chain: number; tyres: number };
+}

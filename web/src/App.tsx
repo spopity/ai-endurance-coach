@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { LayoutDashboard, MessageCircle, PanelRightClose, PanelRightOpen, Radio, RefreshCw, Zap } from "lucide-react";
+import { Bike, LayoutDashboard, MessageCircle, PanelRightClose, PanelRightOpen, Radio, RefreshCw, Zap } from "lucide-react";
 import { api } from "./api";
 import type { Overview } from "./types";
 import { timeAgo, weekday } from "./lib/format";
@@ -18,13 +18,15 @@ import { LastWeekCard } from "./components/LastWeekCard";
 import { WorkoutCard } from "./components/WorkoutCard";
 import { ChatPanel } from "./components/ChatPanel";
 import { SystemPage } from "./components/SystemPage";
+import { GearPage } from "./components/GearPage";
 import { Skeleton } from "./components/Card";
 
 type MobileTab = "dashboard" | "chat";
-type Page = "dashboard" | "system";
+type Page = "dashboard" | "system" | "gear";
 
-// The page lives in the URL hash (#system) so it survives reloads and can be bookmarked.
-const pageFromHash = (): Page => (window.location.hash === "#system" ? "system" : "dashboard");
+// The page lives in the URL hash (#system, #gear) so it survives reloads and can be bookmarked.
+const pageFromHash = (): Page =>
+  window.location.hash === "#system" ? "system" : window.location.hash === "#gear" ? "gear" : "dashboard";
 
 export default function App() {
   const isMobile = useIsMobile();
@@ -46,7 +48,7 @@ export default function App() {
   }, []);
 
   const setPage = useCallback((p: Page) => {
-    window.location.hash = p === "system" ? "system" : "";
+    window.location.hash = p === "dashboard" ? "" : p;
     setPageState(p);
   }, []);
 
@@ -109,6 +111,17 @@ export default function App() {
           <div className="flex items-center gap-2 lg:gap-3">
             <span className="hidden text-xs text-slate-500 lg:inline">Last sync {timeAgo(overview?.last_sync ?? null)}</span>
             {!isMobile && (
+              <button onClick={() => setPage(page === "gear" ? "dashboard" : "gear")}
+                title={page === "gear" ? "Back to the dashboard" : "Gear: shoes, chains, tyres"}
+                className={`flex items-center gap-2 rounded-xl px-3 py-1.5 text-xs font-medium ring-1 transition ${
+                  page === "gear"
+                    ? "bg-sky-500/15 text-sky-200 ring-sky-400/30 hover:bg-sky-500/25"
+                    : "bg-white/[0.06] text-slate-200 ring-white/10 hover:bg-white/10"}`}>
+                {page === "gear" ? <LayoutDashboard size={15} /> : <Bike size={15} />}
+                {page === "gear" ? "Dashboard" : "Gear"}
+              </button>
+            )}
+            {!isMobile && (
               <button onClick={() => setPage(page === "system" ? "dashboard" : "system")}
                 title={page === "system" ? "Back to the dashboard" : "System activity: API calls and Gemini cost"}
                 className={`flex items-center gap-2 rounded-xl px-3 py-1.5 text-xs font-medium ring-1 transition ${
@@ -139,7 +152,7 @@ export default function App() {
               Could not load the dashboard: {error}
             </div>
           )}
-          {page === "system" ? <SystemPage refreshKey={refreshKey} compact={isMobile} /> : (
+          {page === "gear" ? <GearPage refreshKey={refreshKey} /> : page === "system" ? <SystemPage refreshKey={refreshKey} compact={isMobile} /> : (
           <div className="mx-auto max-w-[1600px] space-y-3 lg:space-y-4">
             {overview ? <KpiRow data={overview} /> : <Skeleton className="h-[116px]" />}
 
@@ -194,9 +207,10 @@ export default function App() {
 
       {isMobile && (
         <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-white/[0.08] bg-ink-900/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl">
-          <div className="grid h-16 grid-cols-3">
+          <div className="grid h-16 grid-cols-4">
             {([
               { id: "dashboard", label: "Dashboard", icon: <LayoutDashboard size={20} /> },
+              { id: "gear", label: "Gear", icon: <Bike size={20} /> },
               { id: "system", label: "System", icon: <Radio size={20} /> },
               { id: "chat", label: "Coach", icon: <MessageCircle size={20} /> },
             ] as const).map((t) => {

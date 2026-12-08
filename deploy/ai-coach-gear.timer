@@ -1,0 +1,9 @@
+[Unit]
+Description=Gear from Strava (18:30 Bratislava time - never at night)
+
+[Timer]
+OnCalendar=*-*-* 18:30:00 Europe/Bratislava
+Persistent=true
+
+[Install]
+WantedBy=timers.target

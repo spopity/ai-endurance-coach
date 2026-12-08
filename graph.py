@@ -66,6 +66,12 @@ def _goal_lever():
     return lever()
 
 
+def _gear_due():
+    """Shoes / chain / tyres that need doing (core/gear.py) - empty when all is fine."""
+    from core.gear import context
+    return context()
+
+
 def global_preprocessor(state: AgentState):
     logger.info("Running global preprocessor: fetching latest metrics from athlete_twin_v2...")
     metrics = load_athlete_metrics()
@@ -76,7 +82,8 @@ def global_preprocessor(state: AgentState):
                     ("progress", progress_context),
                     ("progression", progression_context),
                     ("weekly_guidance", weekly_guidance),
-                    ("goal_lever", _goal_lever)):
+                    ("goal_lever", _goal_lever),
+                    ("gear_due", _gear_due)):
         try:
             metrics[key] = fn()
         except Exception as e:

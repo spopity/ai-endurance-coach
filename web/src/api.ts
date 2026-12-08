@@ -1,4 +1,4 @@
-import type { Activity, ChatMessage, ChatModel, SessionProposal, FocusMode, InjuryReport, NextSession, Overview, PlanWeek, PmcPoint, StravaNoteStatus, TrainingFocus, Usage, WeekAhead, LastWeek, WorkoutDay, WeekPoint, WellnessPoint, GoalsStatus } from "./types";
+import type { Activity, ChatMessage, ChatModel, SessionProposal, FocusMode, InjuryReport, NextSession, Overview, PlanWeek, PmcPoint, StravaNoteStatus, TrainingFocus, Usage, WeekAhead, LastWeek, WorkoutDay, WeekPoint, WellnessPoint, GoalsStatus, GearStatus } from "./types";
 
 /** Not logged in (core/web_auth.py): go to the login page. */
 function checkLogin(res: Response) {
@@ -36,6 +36,9 @@ export const api = {
   decideNextSession: (redo: boolean) => post<NextSession>("/api/next-session", { redo }),
   resolveProposal: (id: number, action: "apply" | "discard") =>
     post<NextSession>(`/api/next-session/proposals/${id}/${action}`, {}),
+  gear: () => get<GearStatus>("/api/gear"),
+  recordGear: (id: string, part: "chain" | "tyres", day: string, note: "replaced" | "checked") =>
+    post<GearStatus>(`/api/gear/${id}/${part}`, { day, note }),
   focus: () => get<TrainingFocus>("/api/focus"),
   setFocus: (mode: FocusMode) => post<TrainingFocus>("/api/focus", { mode }),
   activities: (limit: number) => get<Activity[]>(`/api/activities?limit=${limit}`),
