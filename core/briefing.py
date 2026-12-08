@@ -220,6 +220,11 @@ def today_section(plan: dict | None, day: dict, why: str | None = None, steps: b
     if plan and plan["version"] > 1:
         last = plan["history"][-1]
         head += f" - updated {last['at'][11:16]} (v{plan['version']}): {last['reason']}"
+    elif plan and plan.get("evening"):
+        head += " - as sent last evening" + (", confirmed this morning" if plan.get("morning") and not plan.get("proposal")
+                                              else "")
+        if plan.get("kept"):
+            head += f" (kept as planned at {plan['kept']['level']})"
     elif not plan:
         head += " (provisional - final after the morning check)"
     ws = [w for w in day.get("workouts", []) if w.get("in_plan", True) or w.get("status") == "pushed"]
@@ -232,11 +237,19 @@ def today_section(plan: dict | None, day: dict, why: str | None = None, steps: b
         lines.append(_workout_block(w, steps))
         if (weather := _weather_line(day, w)):
             lines.append(weather)
+    if plan and plan.get("proposal"):
+        p = plan["proposal"]
+        now = {(x["kind"], x["detail"]) for x in plan["sessions"]}
+        shorter = [x for x in p["sessions"] if (x["kind"], x["detail"]) not in now]
+        lines += ["", f"🟠 **Readiness is amber** ({p['verdict']}). Shorter version:"]
+        lines += [f"• {x['title']}: {x['detail']}" for x in shorter] or [f"• {p['proposed']}"]
+        lines.append("*Shorten it, or keep it as planned? (buttons below)*")
     why = why or (plan or {}).get("why")
     if why:
         lines += ["", f"*{why}*"]
     if plan and plan.get("missing"):
-        lines += ["", f"*Decided at {plan['decided_at'][11:16]} without {', '.join(plan['missing'])}.*"]
+        at = (plan.get("morning") or {}).get("at") or plan["decided_at"]
+        lines += ["", f"*{'Checked' if plan.get('evening') else 'Decided'} at {at[11:16]} without {', '.join(plan['missing'])}.*"]
     return "\n".join(lines)
 
 

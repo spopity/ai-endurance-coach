@@ -21,6 +21,17 @@ chat change - because each step wrote the session again and sent a message.)
 
 A day with no lock yet (before the morning check) is provisional: the plan is shown as it
 stands, marked "final after the morning check".
+
+The evening before (2026-12-08, the athlete's request): at 21:05 decide_evening() locks tomorrow
+from that evening's data (readiness read fresh, without the day's morning floor) and its workouts
+go to Intervals.icu (scripts/evening_plan.py), so the session can be seen there before the morning.
+The morning check then only makes it easier, never harder or different (review_morning):
+- red readiness (a check-in such as ill / unwell, a hard stop in the data): laid out again at once;
+- amber when the evening was green: a proposal (`proposal`) - the athlete taps Shorten or Keep;
+  Keep holds the evening's session for the day (the lock takes the level, so amber doesn't ask again);
+- the same or a better level: nothing changes ("confirmed");
+- today's availability changed: laid out again at once (check()).
+The same holds during the day: an amber step-down of a locked day is always a proposal.
 """
 import json
 import logging
@@ -108,6 +119,12 @@ def _day(d: date, readiness: dict | None, use_lock: bool) -> dict:
             "sessions": [{k: s.get(k) for k in SESSION_KEYS} for s in day["sessions"]]}
 
 
+def _fresh_readiness() -> dict:
+    """Readiness without this morning's floor (the evening read for tomorrow)."""
+    from core.readiness import current_readiness
+    return current_readiness(hold=False)
+
+
 def _sig(sessions: list[dict]) -> list:
     return [(s["kind"], s["detail"], s.get("note")) for s in sessions]
 
@@ -127,6 +144,9 @@ def decide(d: date | None = None, morning: dict | None = None, reason: str = "mo
     d = d or local_today()
     existing = load(d)
     if existing:
+        if existing.get("evening") and not existing.get("morning"):
+            review_morning(d, morning)   # locked the evening before: the morning only makes it easier
+            return load(d)
         return existing
     r = _readiness()
     day = _day(d, r, use_lock=False)
@@ -142,6 +162,102 @@ def decide(d: date | None = None, morning: dict | None = None, reason: str = "mo
     return plan
 
 
+def decide_evening(d: date) -> dict:
+    """Locks day `d` (tomorrow) the evening before, from the evening's data (once: an existing lock
+    is returned as it is). The morning check reviews it (review_morning)."""
+    existing = load(d)
+    if existing:
+        return existing
+    r = _fresh_readiness()
+    day = _day(d, r, use_lock=False)
+    now = _now()
+    plan = {
+        "date": d.isoformat(), "version": 1, "decided_at": now, "reason": "evening plan",
+        "level": r["level"], "verdict": r["verdict"], "missing": [],
+        "evening": {"at": now, "level": r["level"], "verdict": r["verdict"]}, "morning": None, "proposal": None,
+        "status": day["status"], "max_minutes": day["max_minutes"], "sessions": day["sessions"],
+        "availability": _availability_key(d), "why": None, "message": None,
+        "history": [{"version": 1, "at": now, "reason": "evening plan", "sessions": summary(day["sessions"])}],
+    }
+    _save(plan)
+    logger.info(f"Tomorrow's plan locked the evening before for {d} ({r['level']}): {summary(day['sessions'])}")
+    return plan
+
+
+def review_morning(d: date | None = None, morning: dict | None = None) -> dict | None:
+    """The morning check of an evening lock. Records the morning (`morning`, `missing`) once; then
+    check() applies what makes the day easier: red at once, amber as a proposal. Returns check()'s
+    result (a change) or None."""
+    d = d or local_today()
+    plan = load(d)
+    if not plan or not plan.get("evening") or plan.get("morning"):
+        return None
+    r = _readiness()
+    plan["morning"] = {"at": _now(), "level": r["level"], "verdict": r["verdict"],
+                       "missing": (morning or {}).get("missing", [])}
+    plan["missing"] = plan["morning"]["missing"]
+    _save(plan)
+    out = check(d)
+    plan = load(d)
+    if not out and not plan.get("proposal"):
+        logger.info(f"Morning check of the evening plan for {d}: confirmed ({r['level']}).")
+    return out
+
+
+def _propose(plan: dict, r: dict, fresh: dict, reason: str):
+    """An amber trim of a locked day, waiting for the athlete (Shorten / Keep)."""
+    from core.schedule import kinds_left
+    d = date.fromisoformat(plan["date"])
+    left = kinds_left(d, [s["kind"] for s in plan["sessions"]])
+    plan["proposal"] = {"level": r["level"], "verdict": r["verdict"], "reason": reason, "at": _now(),
+                        "status": fresh["status"], "max_minutes": fresh["max_minutes"],
+                        "sessions": fresh["sessions"], "now": summary([s for s in plan["sessions"] if s["kind"] in left]),
+                        "proposed": summary(fresh["sessions"]), "sent": False}
+    _save(plan)
+    logger.info(f"Amber trim proposed for {plan['date']}: {plan['proposal']['proposed']}")
+
+
+def resolve_proposal(accept: bool, d: date | None = None) -> dict | None:
+    """The athlete's answer to the amber proposal. Shorten: the proposed sessions become the day
+    (version up); Keep: the day stays, the lock takes the level so the same level doesn't ask again.
+    Returns {plan, reason, before} on Shorten, else None."""
+    d = d or local_today()
+    plan = load(d)
+    p = plan and plan.get("proposal")
+    if not p:
+        return None
+    plan["proposal"] = None
+    plan.update(level=p["level"], verdict=p["verdict"])
+    if not accept:
+        plan["kept"] = {"level": p["level"], "at": _now()}
+        plan["history"].append({"version": plan["version"], "at": _now(), "reason": f"kept as planned ({p['reason']})",
+                                "sessions": summary(plan["sessions"])})
+        _save(plan)
+        logger.info(f"Amber trim for {d} declined - the day stays as planned.")
+        return None
+    before = p["now"]
+    reason = f"shortened on your OK - {p['reason']}"
+    plan["version"] += 1
+    plan.update(status=p["status"], max_minutes=p["max_minutes"], sessions=p["sessions"], why=None, reason=reason)
+    plan["history"].append({"version": plan["version"], "at": _now(), "reason": reason, "sessions": p["proposed"]})
+    _save(plan)
+    logger.info(f"Today's plan v{plan['version']} ({reason}): {p['proposed']}")
+    return {"plan": plan, "reason": reason, "before": before}
+
+
+def proposal_unsent(d: date | None = None) -> dict | None:
+    """The plan, when its amber proposal hasn't been sent to the athlete yet."""
+    plan = load(d)
+    return plan if plan and plan.get("proposal") and not plan["proposal"].get("sent") else None
+
+
+def mark_proposal_sent(d: date | None = None):
+    plan = load(d)
+    if plan and plan.get("proposal"):
+        plan["proposal"]["sent"] = True
+        _save(plan)
+
+
 def check(d: date | None = None) -> dict | None:
     """Re-checks the lock against what may change it. Returns {plan, reason, before} when today's
     sessions changed (the version went up), else None. Safe to call often (after every sync, on
@@ -153,18 +269,33 @@ def check(d: date | None = None) -> dict | None:
     r = _readiness()
     avail = _availability_key(d)
     reasons = []
-    if RANK.get(r["level"], 0) > RANK.get(plan["level"], 0):
+    # An evening lock waits for the morning check before readiness may change it (a night sync
+    # mustn't re-decide it at 3 am); availability changes count at once.
+    waiting = bool(plan.get("evening")) and not plan.get("morning")
+    worse = not waiting and RANK.get(r["level"], 0) > RANK.get(plan["level"], 0)
+    if worse:
         reasons.append(f"readiness is {r['level']} now ({r['verdict']})")
     if avail != plan.get("availability"):
         reasons.append("today's availability changed")
     if not reasons:
         return None
     reason = "; ".join(reasons)
+    # Amber (and nothing else) on a locked day: the athlete decides (2026-12-08).
+    ask = worse and r["level"] == "amber" and avail == plan.get("availability")
+    if ask and (plan.get("proposal") or {}).get("level") == "amber":
+        return None   # already asked
     from core.schedule import kinds_left
     left = kinds_left(d, [s["kind"] for s in plan["sessions"]])
     current = [s for s in plan["sessions"] if s["kind"] in left]     # the lock, minus what's done
     fresh = _day(d, r, use_lock=False)
-    plan.update(level=r["level"], verdict=r["verdict"], availability=avail)
+    if ask:
+        if _sig(fresh["sessions"]) == _sig(current):   # amber changes nothing here (e.g. a rest day)
+            plan.update(level=r["level"], verdict=r["verdict"])
+            _save(plan)
+        else:
+            _propose(plan, r, fresh, reason)
+        return None
+    plan.update(level=r["level"], verdict=r["verdict"], availability=avail, proposal=None)
     if _sig(fresh["sessions"]) == _sig(current):
         _save(plan)
         logger.info(f"Today's plan re-checked ({reason}) - unchanged.")

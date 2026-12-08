@@ -52,6 +52,8 @@ def _save(data: dict):
 def _decided_at(d: date) -> str | None:
     from core import today as today_plan
     plan = today_plan.load(d)
+    if plan and plan.get("evening"):   # locked the evening before: the morning check is the decision
+        return (plan.get("morning") or {}).get("at")
     return plan and plan.get("decided_at")
 
 

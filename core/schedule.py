@@ -881,6 +881,35 @@ def _still_today(planned: list[str], done_today: list[dict]) -> list[str]:
     return left
 
 
+def _freeze_ahead(days: list[dict], today: date, hard_before: set) -> dict:
+    """Tomorrow, when it was locked the evening before (core/today.decide_evening): its sessions are
+    kept as they were sent to Intervals.icu (off for the layout, counted for the week). A lock whose
+    day's availability has changed since is ignored here: the morning check lays that day out again.
+    Returns {date: {kind: locked session}}."""
+    ahead = {}
+    for day in days:
+        if day["date"] != today + timedelta(days=1) or day.get("frozen"):
+            continue
+        lock = _lock(day["date"])
+        if not lock:
+            continue
+        try:
+            from core import today as today_plan
+            if today_plan._availability_key(day["date"]) != lock.get("availability"):
+                continue
+        except Exception as e:
+            logger.warning(f"Tomorrow's lock not checked against availability: {e}")
+            continue
+        kinds = [x["kind"] for x in lock["sessions"] if x["kind"] in SPORT]
+        day.update(sessions=kinds, off_before=day["off"], off=True, frozen=True)
+        if lock.get("max_minutes"):
+            day["max_minutes"] = lock["max_minutes"]
+        if any(k in HARD for k in kinds):
+            hard_before.add(day["date"])
+        ahead[day["date"]] = {x["kind"]: x for x in lock["sessions"] if x["kind"] in SPORT}
+    return ahead
+
+
 def _lock(today: date) -> dict | None:
     """Today's locked plan (core/today.py), once the morning check made it."""
     try:
@@ -1032,6 +1061,14 @@ def build(today: date | None = None, readiness: dict | None = None, use_lock: bo
     hard_before = {d["day"] for d in done_week if d["kind"] in HARD and d["day"] >= yesterday}
     if trained_today and any(d["kind"] in HARD for d in done_today):
         hard_before.add(today)
+    real_today = _today()
+    if today == real_today + timedelta(days=1):
+        # Laid out the evening before (core/today.decide_evening): today's planned hard session counts
+        # even if it isn't done (or synced) yet - and even across a Monday, where done_week starts afresh.
+        tonight = _lock(real_today)
+        if tonight and any(x["kind"] in HARD for x in tonight["sessions"]):
+            hard_before.add(real_today)
+        hard_before |= {d["day"] for d in _done(real_today, real_today) if d["kind"] in HARD}
     frozen = None
     if keep_today is not None:
         # Today is fixed: off for the layout (nothing new goes on it), its sessions count for the week.
@@ -1041,7 +1078,10 @@ def build(today: date | None = None, readiness: dict | None = None, use_lock: bo
             frozen["max_minutes"] = lock["max_minutes"]
         if any(d["kind"] in HARD for d in done_today) or any(k in HARD for k in keep_today):
             hard_before.add(today)
+    ahead = _freeze_ahead(days, today, hard_before)
     first = next((d for d in days if not d["off"]), None)
+    if first and any(a < first["date"] for a in ahead):
+        first = None   # the next day to train is locked already: readiness shaped it then
     no_hard = {first["date"]} if first and level == "red" else set()
     if first and level == "red" and not first["pin"]:
         # Red: day 1 is a short easy session or rest - nothing hard, nothing long.
@@ -1102,6 +1142,9 @@ def build(today: date | None = None, readiness: dict | None = None, use_lock: bo
         info["monday"] = monday
         weeks.append(info)
     weather_moved = _weather_weekend(days, hard_before, today)
+    for day in days:
+        if day["date"] in ahead:
+            day["off"] = day.pop("off_before")
     if frozen:
         frozen["off"] = False
     elif days and days[0]["date"] == today and not done_today:
@@ -1124,8 +1167,9 @@ def build(today: date | None = None, readiness: dict | None = None, use_lock: bo
             first_ride = k == "ride" and (monday, "ride") not in seen
             first_run = k == "run" and (monday, "run") not in seen
             seen |= {(monday, k)}
-            if day is frozen and k in locked:      # the morning's locked session, word for word
-                x = locked[k]
+            day_lock = locked if day is frozen else ahead.get(day["date"], {})
+            if k in day_lock:      # the locked session (this morning's, or tomorrow's from last evening), word for word
+                x = day_lock[k]
                 sessions.append({"kind": k, "sport": SPORT[k], "title": x["title"], "detail": x["detail"],
                                  "hard": k in HARD, "key": k in KEY_WEIGHT, "pinned": bool(x.get("pinned")),
                                  "note": x.get("note"), "adjust": x.get("adjust")})

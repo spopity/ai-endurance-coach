@@ -192,6 +192,39 @@ def check_lock(r: _Report, plan: dict, today: date):
               f"{have or 'nothing'}", today.isoformat())
 
 
+def check_tomorrow_lock(r: _Report, plan: dict, today: date):
+    """Tomorrow, locked and sent to Intervals.icu the evening before (core/evening.py) = the plan's
+    tomorrow, word for word - unless its availability changed since (the morning lays it out again)."""
+    from core import today as today_plan
+    d = today + timedelta(days=1)
+    lock = today_plan.load(d)
+    if not lock or today_plan._availability_key(d) != lock.get("availability"):
+        return
+    want = [(s["kind"], s["detail"]) for s in lock["sessions"]]
+    day = next((x for x in plan["days"] if x["date"] == d.isoformat()), None)
+    have = [(s["kind"], s["detail"]) for s in day["sessions"]] if day else []
+    if sorted(want) != sorted(have):
+        r.bug("tomorrow differs from the evening lock", f"sent last evening: {want or 'rest'}; the plan shows: "
+              f"{have or 'nothing'}", d.isoformat())
+
+
+EVENING_CHANGES_PER_WEEK = 2
+
+
+def check_evening_changes(r: _Report, today: date):
+    """How often the morning changed what was sent the evening before (last 7 days). More than
+    EVENING_CHANGES_PER_WEEK: the rules are too loose, or the evening data too thin."""
+    from core import today as today_plan
+    changed = []
+    for i in range(7):
+        lock = today_plan.load(today - timedelta(days=i))
+        if lock and lock.get("evening") and lock["version"] > 1:
+            changed.append(f"{lock['date']}: {lock['history'][1]['reason']}")
+    if len(changed) > EVENING_CHANGES_PER_WEEK:
+        r.note("evening plan changed often", f"{len(changed)} mornings in 7 days changed the evening's session: "
+               + "; ".join(changed))
+
+
 def check_next_session(r: _Report, now: datetime):
     """The stored next session (dashboard card, briefing, coach) = the plan's next session."""
     from core.next_session import code_session, latest_activity, session_line, MAX_AGE_HOURS
@@ -269,6 +302,8 @@ def run(now: datetime | None = None) -> dict:
             r.guard("pins read right", check_pin_reading, r, plan)
             r.guard("availability intact", check_availability, r, today)
             r.guard("today = lock", check_lock, r, plan, today)
+            r.guard("tomorrow = evening lock", check_tomorrow_lock, r, plan, today)
+            r.guard("evening plan changes", check_evening_changes, r, today)
             r.guard("next session = plan", check_next_session, r, now)
             r.guard("workouts", check_workouts, r, plan, today)
             r.guard("what the athlete reads", check_surfaces, r, plan, today)

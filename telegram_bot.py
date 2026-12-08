@@ -547,7 +547,12 @@ async def _render_today(chat_data: dict) -> tuple[str, InlineKeyboardMarkup | No
         chat_data["today_facts"] = {"date": today.isoformat(), "facts": facts}
     plan = await asyncio.to_thread(today_plan.load)
     day = await asyncio.to_thread(workouts.for_day, today)
-    return morning_message(facts, plan, day), today_buttons(day), plan
+    markup = today_buttons(day)
+    if plan and plan.get("proposal"):   # amber on a locked day: the athlete decides (core/today.py)
+        ask = [InlineKeyboardButton("✂️ Shorten it", callback_data=f"ta:yes:{plan['date']}"),
+               InlineKeyboardButton("✋ Keep as planned", callback_data=f"ta:no:{plan['date']}")]
+        markup = InlineKeyboardMarkup([ask] + (list(markup.inline_keyboard) if markup else []))
+    return morning_message(facts, plan, day), markup, plan
 
 
 async def _send_or_edit(bot, chat_id: int, text: str, markup, message_id: int | None = None):
@@ -605,6 +610,8 @@ async def deliver_briefing(bot, chat_id: int, chat_data: dict, synced: bool = Fa
             msg = await _send_or_edit(bot, chat_id, text, markup)
             if plan and msg:
                 await asyncio.to_thread(today_plan.set_message, chat_id, msg.message_id, plan["version"])
+                if plan.get("proposal"):
+                    await asyncio.to_thread(today_plan.mark_proposal_sent)
         logger.info(f"Briefing sent to {chat_id}" + (f" (today's plan v{plan['version']})." if plan else " (preview)."))
         if not await asyncio.to_thread(feedback.checkin_asked, _local_today()):
             await send_checkin(bot, chat_id)
@@ -645,14 +652,68 @@ async def sync_today_message(bot, chat_data: dict) -> bool:
     return True
 
 
+async def send_proposal(bot, chat_data: dict) -> bool:
+    """An amber proposal made after the morning message went out: the message is redrawn with
+    Shorten / Keep, and one short line points to it. Returns True if it did."""
+    plan = await asyncio.to_thread(today_plan.proposal_unsent)
+    if not plan or not plan.get("message"):
+        return False   # before the morning message: that message carries it
+    m = plan["message"]
+    text, markup, _ = await _render_today(chat_data)
+    try:
+        await _send_or_edit(bot, m["chat_id"], text, markup, m["message_id"])
+    except BadRequest as e:
+        logger.warning(f"Redrawing the morning message for the proposal failed: {e}")
+    p = plan["proposal"]
+    await bot.send_message(m["chat_id"], f"🟠 Readiness is amber now ({p['verdict']}).\nShorten today's session, "
+                           "or keep it as planned? (buttons on the morning message)", reply_to_message_id=m["message_id"])
+    await asyncio.to_thread(today_plan.mark_proposal_sent)
+    return True
+
+
 async def job_today_check(context: ContextTypes.DEFAULT_TYPE):
     """Every TODAY_CHECK_MINUTES: today's locked plan against what may change it (core/today.check -
     the app also runs it after every sync), and the morning message brought up to date."""
     try:
         await asyncio.to_thread(today_plan.check)
         await sync_today_message(context.bot, context.chat_data)
+        await send_proposal(context.bot, context.chat_data)
     except Exception:
         logger.error("Checking today's plan failed", exc_info=True)
+
+
+async def on_amber_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Shorten / Keep for an amber proposal (core/today.resolve_proposal). Shorten sends the shorter
+    workout to Intervals.icu at once (same event) - the athlete just approved it."""
+    query = update.callback_query
+    if not await button_allowed(update):
+        return
+    _, answer, day = query.data.split(":", 2)
+    if day != _local_today().isoformat():
+        await query.answer("That was another day's question.")
+        return
+    accept = answer == "yes"
+    await query.answer("Shortening..." if accept else "Kept as planned.")
+    note = None
+    try:
+        change = await asyncio.to_thread(today_plan.resolve_proposal, accept)
+        if change:
+            sent = await asyncio.to_thread(workouts.send_changed, _local_today())
+            note = "✂️ Shortened." + ("\n" + "\n".join(sent) if sent else "")
+    except Exception as e:
+        logger.error("Amber answer failed", exc_info=True)
+        note = f"❌ Failed: {e}"
+    logger.info(f"Amber proposal for {day}: {'shorten' if accept else 'keep'}.")
+    text, markup, plan = await _render_today(context.chat_data)
+    try:
+        await _send_or_edit(context.bot, query.message.chat_id, text, markup, query.message.message_id)
+        if plan:
+            await asyncio.to_thread(today_plan.set_message, query.message.chat_id, query.message.message_id,
+                                    plan["version"])
+    except BadRequest as e:
+        logger.warning(f"Redrawing the morning message failed: {e}")
+    if note:
+        await context.bot.send_message(query.message.chat_id, note)
 
 
 async def job_briefing(context: ContextTypes.DEFAULT_TYPE):
@@ -1153,6 +1214,7 @@ def main():
     application.add_handler(CommandHandler("gym", cmd_gym, filters=allowed))
     application.add_handler(CallbackQueryHandler(on_workout_button, pattern=r"^wo:"))
     application.add_handler(CallbackQueryHandler(on_today_button, pattern=r"^tp:"))
+    application.add_handler(CallbackQueryHandler(on_amber_button, pattern=r"^ta:"))
     application.add_handler(MessageHandler(allowed & filters.TEXT & ~filters.COMMAND, on_message))
     application.add_handler(MessageHandler(~allowed, on_unauthorized))
     application.add_error_handler(on_error)

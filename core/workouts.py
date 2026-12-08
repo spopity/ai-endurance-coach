@@ -34,8 +34,10 @@ reports a compliance %. `match()` finds the pushed workout behind an activity; t
 counts a session at >= 80% compliance as done (core/schedule._done), and the Strava note shows
 the planned workout and the compliance.
 
-Push timing: a workout goes to Intervals.icu only after the morning check of its day
-(morning_sync, run with the briefing). Push before that queues it; the morning check sends it
+Push timing: since 2026-12-08 tomorrow's workouts go up the evening before (core/evening.py, 21:05,
+from tomorrow's evening lock); the morning check only updates them when the lock changed (red, an
+availability change, an amber trim the athlete approved). Otherwise a workout goes to Intervals.icu
+only after the morning check of its day (morning_sync, run with the briefing). Push before that queues it; the morning check sends it
 built with that morning's readiness, and updates a pushed workout whose steps or duration
 changed since (same event). So nothing has to be deleted from the calendar or the watch.
 
@@ -812,6 +814,12 @@ def morning_sync(today: date | None = None) -> list[str]:
     os.makedirs(STATE_DIR, exist_ok=True)
     with open(_morning_file(today), "w") as f:
         f.write(datetime.now(TZ).isoformat(timespec="minutes"))
+    return send_changed(today)
+
+
+def send_changed(today: date) -> list[str]:
+    """Pushes today's queued workouts and updates the pushed ones whose workout changed (same
+    event). Returns one line per workout sent."""
     out = []
     day = for_day(today)
     if day["date"] != today.isoformat():

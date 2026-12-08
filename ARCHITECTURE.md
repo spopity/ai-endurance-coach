@@ -405,6 +405,36 @@ check-in, a chat change), because each step wrote the session again and sent a m
   changed (with "tap Update" when a pushed workout changed). Better numbers later in the day
   change nothing.
 
+### 4.5c The evening before: tomorrow on Intervals.icu (`core/evening.py`, `core/today.py`)
+
+Since 2026-12-08, at the athlete's request: the session can be seen on Intervals.icu (and the watch)
+the evening before, and the morning doesn't re-decide it.
+
+- **21:05** (`ai-coach-evening.timer`, after the 21:00 self-check): `today.decide_evening` locks
+  tomorrow from the evening's data. Readiness is read fresh, without that day's morning floor. A hard
+  session planned for today counts even if it isn't done yet, so tomorrow isn't hard too. Then
+  tomorrow's workouts go to Intervals.icu: a new event, or the same event updated. A skipped workout
+  stays skipped. One Telegram line says what is there.
+  - **Held back** when tonight's self-check found a problem on tomorrow or with the plan as a whole;
+    the morning sends it as before.
+  - **Never after midnight** (from 18:00 only), since a late run would lock the wrong day.
+- **The 7-day plan keeps tomorrow's lock word for word** (`schedule._freeze_ahead`), unless its
+  availability changed since; then the morning lays it out again. Readiness no longer shapes the day
+  after a locked one.
+- **The morning only makes it easier** (`review_morning`, from `decide` at the morning check):
+  - red (a check-in such as ill, a hard stop) and availability changes apply at once, and the same
+    event is updated (`workouts.morning_sync`);
+  - amber, when the evening was green, is a **proposal**: the morning message shows the shorter
+    version with **Shorten it** / **Keep as planned**. Shorten applies it and updates the event at once
+    (`workouts.send_changed`). Keep holds the day, and the lock takes the level, so amber doesn't ask again;
+  - the same or a better level: unchanged ("as sent last evening, confirmed this morning").
+  - Before the morning check, a night sync can't change the evening lock through readiness.
+- **During the day** an amber step-down of any locked day is a proposal too, sent once as a reply to
+  the morning message; red still applies at once.
+- **Measured:** the self-check checks that tomorrow = its evening lock, and gives a notice when more
+  than 2 mornings in 7 days changed the evening's session. `night_arrival` takes the morning check's
+  time as the decision time for evening locks.
+
 ### 4.6 Training plan and focus (`core/plan.py`, `core/focus.py`, `core/gym.py`)
 
 - `training_blocks` is an **adaptive** plan (`core/periodization.py`), not a fixed calendar.
@@ -1027,6 +1057,7 @@ planned as a heavy-legs gym day). The self-check looks for these first.
     card, briefing, coach) = the plan's next session, once it is 45 min old (the sync re-decides
     every 30 min);
   - nothing still current sits in the availability history (checked again after tomorrow's preview);
+  - tomorrow = its evening lock, word for word; a notice when mornings changed the evening's session more than twice in 7 days;
   - every pinned session is on its day with its kinds; and, independent of the plan's reading,
     the pin's own words against it (the words name a test or a sport the reading lacks = misread);
   - no session on a no-training day, at most one endurance session a day, no hard days back to
@@ -1107,7 +1138,7 @@ used). The KOM agent reads the same source per segment.
 | `.env.example` | The names of every environment variable (DB URLs, Intervals.icu, Garmin, Gemini, Ollama, Withings, Strava, Telegram, optional settings) with no values | The template for the real `.env`; documents what must be configured |
 | `.gitignore` | Excludes secrets, tokens, `logs/`, `state/`, `venv/`, `web/node_modules`, `web/dist` | Keeps credentials and runtime data out of GitHub |
 | `ARCHITECTURE.md` | This document | The map of the system |
-| `tests/` | pytest suite (303 tests): the 7-day plan (spacing, adapting, two sessions on one day, readiness, availability, tests, long-run growth, compliance), readiness/target/injury rules, the morning wait for last night's data, today's locked plan (decided once, changed only by worse readiness or availability, the message version) and the readiness trim written into the plan's text, the midday log, the twice-weekly resting HR, the weekly review (menu, validation, apply once, expiry), the dated comeback ramp, the plan-relative form lines and strain-gated monotony, workout text, queued pushes after the morning check and the pinned-session checker and pinned tests / gym add-ons, the gym log, progression levels, the progress check, durability, the aerobic Build gate and the FTP rule, workout fueling, impact load, the Strava facts line, the illness early warning and the check-in, the Telegram outbox (notifications and replies in the coach's context), dashboard chat jobs (an answer survives a dropped connection), the test calendar and the thresholds (DFA-alpha1, LT1, Zone 2, critical speed), daily carbs, the low-energy check, the weight (last weigh-in, each sent once), goals, the adjustment review and the device check, the last 7 days (planned vs done, grades). structured pins, the self-check rules, replay keys, the night-arrival log, the goal-gap lever, training weather (verdicts, kit, the weekend move); and the recorded real days in `state/golden/` replayed through the self-check (`test_golden_days.py`, skipped without recordings). Everything else the code would read is patched in - no database, files or APIs | Changing one rule can't quietly break another; run before every commit |
+| `tests/` | pytest suite (317 tests): the 7-day plan (spacing, adapting, two sessions on one day, readiness, availability, tests, long-run growth, compliance), readiness/target/injury rules, the morning wait for last night's data, today's locked plan (decided once, changed only by worse readiness or availability, the message version) and the readiness trim written into the plan's text, the midday log, the twice-weekly resting HR, the weekly review (menu, validation, apply once, expiry), the dated comeback ramp, the plan-relative form lines and strain-gated monotony, workout text, queued pushes after the morning check and the pinned-session checker and pinned tests / gym add-ons, the gym log, progression levels, the progress check, durability, the aerobic Build gate and the FTP rule, workout fueling, impact load, the Strava facts line, the illness early warning and the check-in, the Telegram outbox (notifications and replies in the coach's context), dashboard chat jobs (an answer survives a dropped connection), the test calendar and the thresholds (DFA-alpha1, LT1, Zone 2, critical speed), daily carbs, the low-energy check, the weight (last weigh-in, each sent once), goals, the adjustment review and the device check, the last 7 days (planned vs done, grades). structured pins, the self-check rules, replay keys, the night-arrival log, the goal-gap lever, training weather (verdicts, kit, the weekend move), the evening lock and push; and the recorded real days in `state/golden/` replayed through the self-check (`test_golden_days.py`, skipped without recordings). Everything else the code would read is patched in - no database, files or APIs | Changing one rule can't quietly break another; run before every commit |
 | `requirements-dev.txt` | pytest | Test runner only |
 | `requirements.txt` | Pinned Python dependencies (FastAPI, LangGraph/LangChain, Ollama + Gemini bindings, psycopg2, python-telegram-bot…) | Makes the `venv` reproducible |
 | `app.py` | The FastAPI app: serves the React dashboard and PWA files, the `/classic` chat page, `/chat` SSE streaming and `/sync-data`; includes the `/api` router and the login (`core/web_auth.py`) | The main web process and the target of the 30-min sync cron |
@@ -1177,12 +1208,13 @@ used). The KOM agent reads the same source per segment.
 | `chat_jobs.py` | Dashboard chat turns as server jobs: finished without the page, picked up from event N after a dropped connection, kept 2 days | A phone's screen turning off no longer loses the answer |
 | `history.py` | Conversation memory: the last 6 messages, the format the supervisor sees | Makes follow-up questions work |
 | `briefing.py` | The morning message: computed facts (readiness, HRV, load vs plan, warnings, race countdown) plus "Today": the locked plan as workouts, with the coach's why | The one daily Telegram message |
-| `today.py` | Today's plan, decided once at the morning check and locked (`state/today/<date>.json`); `check()` changes it only on worse readiness or an availability change, with a version and a reason | Every channel shows the same session all day (§4.5b) |
+| `today.py` | The day's plan, locked the evening before (`decide_evening`) or at the morning check (`state/today/<date>.json`); the morning and `check()` only make it easier: red / availability at once, amber as a Shorten / Keep proposal (§4.5b, §4.5c) | Every channel shows the same session all day, and Intervals.icu has it the evening before |
+| `evening.py` | 21:05: tomorrow locked and its workouts pushed to Intervals.icu, held back on a self-check problem; one Telegram line (§4.5c) | The session is on Intervals.icu without opening Telegram |
 | `selfcheck.py` | The self-check: today = lock, next session = plan, pins on their day and read right, no day-off training, no back-to-back hard days, no dropped test, workouts build, texts render, tomorrow's layout; read-only (§4.18) | Finds the disagreements the athlete used to report |
 | `replay.py` | Records a real day (every database answer + state files) and replays it offline at its own moment (§4.18) | Bugs are tested on the real day they happened |
 | `night_arrival.py` | When last night's sleep/HRV first reached the database, against waking and the morning decision (§4.19) | Data for choosing the morning cutoff |
 | `strava.py` | A minimal Strava client: token refresh, list/get/update activities, scope check | Used by name sync and coach notes |
-| `workouts.py` | Turns a plan day's sessions into Intervals.icu workout text (power % FTP, HR zones, reps trimmed for amber / short days) and pushes, updates or removes them on the Intervals.icu calendar | Workouts on the watch / Zwift with one tap, never without it |
+| `workouts.py` | Turns a plan day's sessions into Intervals.icu workout text (power % FTP, HR zones, reps trimmed for amber / short days) and pushes, updates or removes them on the Intervals.icu calendar; tomorrow's go up by themselves at 21:05 (§4.5c) | Workouts on the watch / Zwift the evening before |
 | `weight.py` | The last weigh-in as the profile weight; sends new weigh-ins to Intervals.icu (wellness) and Strava (athlete), once each | One weight everywhere, measured not typed |
 | `weekly_review.py` | The weekly review: facts from code, a summary and up to 3 proposals from a fixed menu by the AI, applied only on the athlete's tap, §4.17 | The plan itself gets a weekly second look, with the athlete deciding |
 | `resting_hr.py` | Sets the Intervals.icu resting HR to the watch's 7-day median on Mondays and Thursdays, §4.3 | HR-based loads (and form) stop being re-scored daily |
@@ -1223,6 +1255,7 @@ used). The KOM agent reads the same source per segment.
 | `check_intervals_sync.py` | Reconciliation of activities and wellness over the last 15 days (`--days N`, `--full`), `--fix`, `--notify` | Run by the nightly sync-check timer |
 | `backup.py` | Nightly encrypted backup: `pg_dump` (custom format) and `state/`, AES-256 with `BACKUP_PASSPHRASE`, each verified by decrypting and reading it back, into `/var/backups/ai-coach` (14 daily + 8 weekly), then mirrored to the NAS over SMB (`smbprotocol`; `NAS_*` in `.env`, folder `<NAS_SHARE>/ai-coach`, each upload read back and SHA-256-checked; SMB 3 encryption when offered, else a signed SMB 2 session - the files are encrypted anyway); `--nas-only` re-mirrors; restore steps in its docstring | Data survives losing the container, the database or the whole server |
 | `check_health.py` | Hourly: any service with 3+ failures making half its calls in 3 h, any credits/billing/login error, a backup (or its NAS copy) older than 30 h, no Garmin HRV for 2 days, a failed ai-coach unit, device gaps (§4.16, their own message); Telegram on new problems and on recovery | Fallbacks no longer hide outages (e.g. Gemini credits running out) |
+| `evening_plan.py` | 21:05: `core/evening.run`, the Telegram line with `--notify` (§4.5c) | Tomorrow on Intervals.icu the evening before |
 | `self_check.py` | 21:00 and after every commit: runs the self-check, Telegram once per new problem/notice (`--notify`), records a problem day; `--record NAME` keeps today as a test day (§4.18) | Problems reach the coach's maintainer before the athlete |
 | `check_intervals_api.py` | One-request API health probe; alerts only on a state change | Run by the 15-min health timer |
 
@@ -1264,6 +1297,7 @@ used). The KOM agent reads the same source per segment.
 | `pre-commit` | Git hook: runs `pytest tests` before every commit (`cp deploy/pre-commit .git/hooks/`) |
 | `post-commit` | Git hook: the self-check on the live plan after every commit, informational (`cp deploy/post-commit .git/hooks/`) |
 | `ai-coach-selfcheck.service` / `.timer` | 21:00 Bratislava time: `scripts/self_check.py --notify` (§4.18) |
+| `ai-coach-evening.service` / `.timer` | 21:05 Bratislava time: `scripts/evening_plan.py --notify` (§4.5c) |
 | `ai-coach-sync-check.service` / `.timer` | Nightly at 03:30: `import_garmin.py --days 15` (a failure doesn't stop the next step), then `check_intervals_sync.py --fix --notify` (last 15 days) |
 | `ai-coach-strava-names.service` / `.timer` | `sync_strava_names.py --notify` nightly at 04:15 |
 

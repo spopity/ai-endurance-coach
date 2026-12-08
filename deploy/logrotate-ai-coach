@@ -4,6 +4,7 @@
 /opt/ai-coach-v1/logs/intervals_health.log
 /opt/ai-coach-v1/logs/health.log
 /opt/ai-coach-v1/logs/selfcheck.log
+/opt/ai-coach-v1/logs/evening.log
 /opt/ai-coach-v1/logs/backup.log
 /opt/ai-coach-v1/logs/sync-cron.log {
     su coach coach

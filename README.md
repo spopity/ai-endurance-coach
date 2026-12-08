@@ -411,6 +411,7 @@ cd web && npm run dev     # Vite dev server; proxies /api to localhost:8000
 | `ai-coach-backup.timer` | Nightly at 02:45: encrypted, verified backup of the database and `state/` to `/var/backups/ai-coach` (14 daily + 8 weekly kept), mirrored to a NAS if `NAS_*` is set |
 | `ai-coach-health.timer` | Hourly: Telegram alert when a service keeps failing, credits or a login run out, the backup is stale, Garmin data stops or a unit fails |
 | `ai-coach-selfcheck.timer` | 21:00 (Europe/Bratislava - edit `OnCalendar` for your time zone): checks that every channel shows the same, sane plan; Telegram on a problem |
+| `ai-coach-evening.timer` | 21:05 (Europe/Bratislava): locks tomorrow's plan and sends its workouts to Intervals.icu, so the session is on the calendar (and the watch) the evening before; the morning check only makes it easier (amber asks first) |
 
 The services run as an unprivileged system user `coach`, sandboxed so that they can
 only write `state/` and `logs/`. Create it and hand it those folders and read access to
@@ -436,7 +437,7 @@ sudo systemctl enable --now ai-coach-v1 ai-coach-telegram
 sudo systemctl enable --now ai-coach-intervals-health.timer ai-coach-sync-check.timer ai-coach-plan.timer
 sudo apt install postgresql-client-16   # pg_dump for the backup
 sudo mkdir -p /var/backups/ai-coach && sudo chown coach:coach /var/backups/ai-coach && sudo chmod 750 /var/backups/ai-coach
-sudo systemctl enable --now ai-coach-backup.timer ai-coach-health.timer ai-coach-selfcheck.timer
+sudo systemctl enable --now ai-coach-backup.timer ai-coach-health.timer ai-coach-selfcheck.timer ai-coach-evening.timer
 sudo cp deploy/logrotate-ai-coach /etc/logrotate.d/ai-coach   # logs of the short-lived jobs
 # only if you set up Strava:
 sudo systemctl enable --now ai-coach-strava-notes.timer ai-coach-strava-names.timer
