@@ -63,6 +63,16 @@ export function WeekAheadCard({ refreshKey }: { refreshKey: number }) {
                       🍝 {d.fuel.grams[0]}–{d.fuel.grams[1]} g carbs · {d.fuel.protein[0]}–{d.fuel.protein[1]} g protein
                     </p>
                   )}
+                  {d.weather && !off && !d.rest && (
+                    <p
+                      className={`mb-1.5 text-[10px] leading-snug ${
+                        d.weather.verdict === "indoor" ? "text-sky-300/80" : d.weather.verdict === "marginal" ? "text-slate-300/80" : "text-emerald-200/70"
+                      }`}
+                      title={d.weather.kit ? `Wear: ${d.weather.kit}` : undefined}
+                    >
+                      {d.weather.text}
+                    </p>
+                  )}
                   {off ? (
                     <p className="text-xs text-slate-500">No training ({d.status})</p>
                   ) : d.rest ? (

@@ -107,8 +107,22 @@ def week_block(monday: date) -> dict | None:
         return None
     block, mode = rows[0], get_focus()["mode"]
     block["sessions"] = adjust_sessions(block["sessions"], block["is_deload"], mode, block["phase"])
+    try:   # an applied goal-gap lever (core/goals.py): one easy ride -> one more quality ride
+        from core.goals import apply_lever
+        block["sessions"] = apply_lever(block["sessions"], monday, block["is_deload"], block["phase"], mode)
+    except Exception as e:
+        logger.warning(f"Goal lever unavailable: {e}")
     block["primary_focus"] = adjust_focus_text(block["primary_focus"], block["is_deload"], mode, block["phase"])
     return block
+
+
+def _lever(sessions: dict | None, monday: date, block: dict, mode: str) -> dict | None:
+    try:
+        from core.goals import apply_lever
+        return apply_lever(sessions, monday, block["is_deload"], block["phase"], mode)
+    except Exception as e:
+        logger.warning(f"Goal lever unavailable: {e}")
+        return sessions
 
 
 def upcoming_plan(weeks: int = 8) -> list[dict]:
@@ -141,7 +155,8 @@ def upcoming_plan(weeks: int = 8) -> list[dict]:
             "focus": adjust_focus_text(block["primary_focus"], block["is_deload"], mode, block["phase"]) if block else None,
             "target_min": rnd(block["target_weekly_load_min"], 0) if block else None,
             "target_max": rnd(block["target_weekly_load_max"], 0) if block else None,
-            "sessions": {k: int((adjust_sessions(block["sessions"], block["is_deload"], mode, block["phase"]) or {}).get(k, 0))
+            "sessions": {k: int((_lever(adjust_sessions(block["sessions"], block["is_deload"], mode, block["phase"]),
+                                         start, block, mode) or {}).get(k, 0))
                          for k in SESSION_KINDS} if block else None,
             "why": block["notes"] if block else None,
             "current": current,

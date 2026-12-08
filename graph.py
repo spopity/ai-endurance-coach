@@ -61,6 +61,11 @@ class AgentState(TypedDict):
     reply_to: str
 
 
+def _goal_lever():
+    from core.goals import lever
+    return lever()
+
+
 def global_preprocessor(state: AgentState):
     logger.info("Running global preprocessor: fetching latest metrics from athlete_twin_v2...")
     metrics = load_athlete_metrics()
@@ -70,7 +75,8 @@ def global_preprocessor(state: AgentState):
                     ("push", lambda: push_status(metrics.get("return_to_training"))),
                     ("progress", progress_context),
                     ("progression", progression_context),
-                    ("weekly_guidance", weekly_guidance)):
+                    ("weekly_guidance", weekly_guidance),
+                    ("goal_lever", _goal_lever)):
         try:
             metrics[key] = fn()
         except Exception as e:

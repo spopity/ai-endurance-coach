@@ -177,3 +177,24 @@ def test_night_arrival_summary(tmp_path, monkeypatch):
     assert s["in_before_decision"] == "1/2" and s["late"] == ["2026-12-06"]
     assert s["lag_after_waking_min"] == 75   # median of 90 and 60
     assert s["arrived_at"] == "08:00" and s["decided_at"] == "08:00"
+
+
+def test_looking_ahead_never_archives_current_entries(tmp_path, monkeypatch):
+    """2026-12-08: availability.load(14 Dec) moved the pins of 9 and 10 Dec into history."""
+    from core import availability
+    monkeypatch.setattr(availability, "PATH", str(tmp_path / "a.json"))
+    monkeypatch.setattr(availability, "LOCK_PATH", str(tmp_path / "a.lock"))
+    tomorrow = date.today() + timedelta(days=1)
+    availability.add("planned", tomorrow, 1, session="Easy run 40 min")
+    data = availability.load(date.today() + timedelta(days=10))
+    assert [e["dates"] for e in data["entries"]] == [[tomorrow.isoformat()]] and data["history"] == []
+    assert availability.planned_session(tomorrow)["session"] == "Easy run 40 min"
+    r = selfcheck._Report()
+    selfcheck.check_availability(r, date.today())
+    assert r.problems == []
+    with availability._locked():
+        raw = availability._read_raw()
+        raw["history"], raw["entries"] = raw["entries"], []
+        availability._write_raw(raw)
+    selfcheck.check_availability(r, date.today())
+    assert [p["check"] for p in r.problems] == ["availability archived early"]

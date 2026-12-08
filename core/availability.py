@@ -100,11 +100,14 @@ def _housekeep(data: dict, today: date) -> bool:
 
 
 def load(today: date | None = None) -> dict:
-    """The file, brought up to date (and rewritten if the date moved on)."""
-    today = today or date.today()
+    """The file, brought up to date (and rewritten if the date moved on). Housekeeping only ever
+    uses the real date: `today` is accepted for callers that look at another day, but a day ahead
+    must not archive what is still current (2026-12-08: laying out the plan from 14 Dec moved the
+    pinned sessions of 9 and 10 Dec and the days off of 11-13 Dec into history)."""
+    real = date.today()
     with _locked():
         data = _read_raw()
-        if _housekeep(data, today):
+        if _housekeep(data, min(today or real, real)):
             _write_raw(data)
     return data
 

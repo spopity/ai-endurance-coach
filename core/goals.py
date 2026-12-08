@@ -273,3 +273,124 @@ def markdown(status: dict | None = None) -> str:
     st = current() if status is None else status
     lines = [f"🎯 {g['text']}" for g in (st.get("ftp"), st.get("half_marathon")) if g]
     return ("*Goals*\n" + "\n".join(lines)) if lines else ""
+
+
+# --- the goal-gap lever (2026-12-08) ---
+# When the FTP goal has been behind its path for 2+ weeks (behind now AND two weeks ago, each day
+# judged by the FTP rule of that day, core/metrics.ftp_on), the weekly review proposes one lever,
+# made by code: for LEVER_WEEKS weeks, one easy ride becomes a bike quality session in the loading
+# weeks that have fewer than the cap (dual sport: 2, core/focus.MAX_BIKE_QUALITY). Deload, race and
+# taper weeks are left alone. The athlete applies it (Apply / Discard); it ends by itself and the
+# next review may propose it again if the gap is still there. Stored in athlete_settings.goal_lever.
+LEVER_KEY = "goal_lever"
+LEVER_WEEKS = 4
+GAP_DAYS = 14
+CYCLING_MAX_BIKE_QUALITY = 3
+
+
+def ftp_on_day(day: date) -> float | None:
+    """The training FTP of `day` (core/metrics.ftp_history over the rides up to it)."""
+    from core.metrics import ftp_history
+    from core.overview import query
+    from core.plan import RIDE_TYPES
+    rows = query("""
+        SELECT start_time::date AS day, ftp_at_time, (raw_payload->>'icu_rolling_ftp')::float AS eftp, name
+        FROM activities WHERE superseded_by IS NULL AND type = ANY(%s)
+          AND start_time::date BETWEEN %s AND %s ORDER BY start_time;
+    """, (sorted(RIDE_TYPES), day - timedelta(days=180), day))
+    values = [v for v in ftp_history(rows) if v]
+    return float(values[-1]) if values else None
+
+
+def goal_gap(today: date | None = None) -> dict | None:
+    """{goal, now, path_now, then, path_then, per_week, weeks_left, text} when the FTP goal is behind
+    its path today and GAP_DAYS ago; else None."""
+    today = today or date.today()
+    now = current().get("ftp")
+    goal = load().get("ftp")
+    if not (now and goal and now.get("status") == "behind"):
+        return None
+    then_day = today - timedelta(days=GAP_DAYS)
+    ftp_then = ftp_on_day(then_day)
+    then = ftp_status(goal, ftp_then, None, None, then_day) if ftp_then else None
+    if not then or then["status"] != "behind":
+        return None
+    return {"goal": "ftp", "now": now["measured"], "path_now": now["expected"], "then": then["measured"],
+            "path_then": then["expected"], "per_week": now["per_week"], "weeks_left": now["weeks_left"],
+            "text": (f"FTP goal behind its path for 2+ weeks: {now['measured']} W vs {now['expected']} W on the "
+                     f"path now, {then['measured']} W vs {then['expected']} W two weeks ago; needs "
+                     f"+{now['per_week']} W/week, {now['weeks_left']} weeks left")}
+
+
+def _settings(key: str):
+    from core.overview import query
+    rows = query("SELECT value FROM athlete_settings WHERE key = %s;", (key,))
+    return rows[0]["value"] if rows else None
+
+
+def lever(on: date | None = None) -> dict | None:
+    """The applied lever covering day `on` (default today): {goal, lever, from, until, why}."""
+    v = _settings(LEVER_KEY)
+    iso = (on or date.today()).isoformat()
+    return v if v and v.get("from", "9") <= iso <= v.get("until", "") else None
+
+
+def lever_pending(today: date | None = None) -> dict | None:
+    """An applied lever not over yet (running or starting later)."""
+    v = _settings(LEVER_KEY)
+    return v if v and v.get("until", "") >= (today or date.today()).isoformat() else None
+
+
+def set_lever(goal: str, kind: str, start: date, weeks: int, why: str) -> dict:
+    from core.db import get_connection
+    value = {"goal": goal, "lever": kind, "from": start.isoformat(),
+             "until": (start + timedelta(weeks=weeks, days=-1)).isoformat(), "why": why}
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""INSERT INTO athlete_settings (key, value, updated_at) VALUES (%s, %s, now())
+                           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();""",
+                        (LEVER_KEY, json.dumps(value)))
+        conn.commit()
+    finally:
+        conn.close()
+    return value
+
+
+def apply_lever(sessions: dict | None, monday: date, is_deload: bool, phase: str | None, mode: str,
+                active: dict | None = None) -> dict | None:
+    """The week's session mix with the lever applied: one endurance ride -> one more quality ride
+    ("sst": the phase picks its type), up to the cap. `active`: the lever (default: read)."""
+    from core.focus import FIXED_PHASES, MAX_BIKE_QUALITY
+    if not sessions or is_deload or phase in FIXED_PHASES or phase in ("Recovery", None):
+        return sessions
+    active = active if active is not None else lever(monday)
+    if not active or active.get("lever") != "bike_quality":
+        return sessions
+    cap = MAX_BIKE_QUALITY if mode == "dual" else CYCLING_MAX_BIKE_QUALITY
+    quality = int(sessions.get("sst", 0)) + int(sessions.get("vo2", 0))
+    if quality >= cap or int(sessions.get("endurance", 0)) < 2:
+        return sessions
+    return {**sessions, "sst": int(sessions.get("sst", 0)) + 1, "endurance": int(sessions["endurance"]) - 1}
+
+
+def lever_weeks(start: date, weeks: int = LEVER_WEEKS) -> list[str]:
+    """The Mondays of [start, start + weeks) the lever would change (for the proposal's text)."""
+    from core.focus import get_focus
+    from core.overview import query
+    mode = get_focus()["mode"]
+    out = []
+    for i in range(weeks):
+        monday = start + timedelta(weeks=i)
+        rows = query("""SELECT phase, is_deload, sessions FROM training_blocks
+                        WHERE start_date <= %s AND end_date >= %s ORDER BY start_date LIMIT 1;""",
+                     (monday + timedelta(days=3), monday + timedelta(days=3)))
+        if not rows:
+            continue
+        from core.focus import adjust_sessions
+        b = rows[0]
+        base = adjust_sessions(b["sessions"], b["is_deload"], mode, b["phase"])
+        changed = apply_lever(base, monday, b["is_deload"], b["phase"], mode, active={"lever": "bike_quality"})
+        if changed != base:
+            out.append(monday.isoformat())
+    return out

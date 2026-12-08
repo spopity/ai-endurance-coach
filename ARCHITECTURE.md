@@ -960,6 +960,16 @@ The plan ramps the load and readiness checks it is absorbed; these two close the
     - before a run race: the run-race weeks.
 - **Nightly:** `update()` writes `state/goals_status.json` and sends Telegram when a status changes.
 - **Where it shows:** `/progress`, `GET /api/goals` (the dashboard's plan card), and the coach's context ("Goals" line). The coach quotes the status and doesn't change the plan to chase it.
+- **The goal-gap lever (2026-12-08):** when the FTP goal is behind its path today AND 14 days ago (each
+  day judged by the FTP rule of that day, `goals.ftp_on_day`), the weekly review gets a proposal made by
+  code, not the AI: for 4 weeks one easy ride becomes a bike quality session ("sst": the phase picks its
+  type) in the loading weeks that have fewer than the cap (dual sport 2, cycling 3); recovery, race and
+  taper weeks are left alone, the number of rides stays the same. It is offered only when it would change a
+  week, and never while one runs. Apply stores it in `athlete_settings.goal_lever` from the next Monday;
+  `plan.week_block` (so the 7-day plan) and the 8-week view apply it (`goals.apply_lever`); the coach sees
+  it (`goal_lever` in its context). It ends by itself; the next review may offer it again if the gap is
+  still there. The AI can't propose it, but sees `goal_gap` / `goal_lever` in its facts. A goal that falls
+  behind only because a tested FTP aged out into a lower eFTP gets no lever until it has stayed behind.
 
 ### 4.15 Adjustment log and quarterly review (`core/adjustments.py`)
 
@@ -1016,6 +1026,7 @@ planned as a heavy-legs gym day). The self-check looks for these first.
   - today's locked sessions = the plan's today, word for word; the stored next session (dashboard
     card, briefing, coach) = the plan's next session, once it is 45 min old (the sync re-decides
     every 30 min);
+  - nothing still current sits in the availability history (checked again after tomorrow's preview);
   - every pinned session is on its day with its kinds; and, independent of the plan's reading,
     the pin's own words against it (the words name a test or a sport the reading lacks = misread);
   - no session on a no-training day, at most one endurance session a day, no hard days back to
@@ -1055,6 +1066,27 @@ in the database, when the sleep ended and when the morning decision was made
 (`state/night_arrivals.json`, 60 days). `summary()` (in the weekly review's facts) says on how many
 days the night was in before the decision, the median arrival time and the delay after waking.
 
+### 4.20 Weather for training (`core/training_weather.py`)
+
+Since 2026-12-08. Open-Meteo hourly at home (`HOME_LOCATION`, as the race planner), 8 days, cached in
+`state/training_weather.json` for 60 min (a failed fetch waits 15 min; a forecast up to 12 h old is still
+used). The KOM agent reads the same source per segment.
+
+- **Outlook of a session** (rides and runs, within 6 days; not tests): the best window of the day - rides
+  in daylight, runs 06-21 h - its conditions, a verdict and the kit.
+  - **Indoor (ride):** ice (at or below 1 °C with rain or snow in the window or the 18 h before), snow, rain
+    >= 1 mm in the window (or 70%+ with some), gusts >= 55 or wind >= 35 km/h, feels-like <= -8 °C,
+    thunder, or not enough daylight left. **A run** goes indoor only on ice, thunder or gusts >= 70 km/h.
+  - **Marginal (ride):** 40%+ chance of rain, gusts >= 40 km/h, feels-like <= -3 °C.
+  - **Kit** by the coldest feels-like of the window (+ rain shell, windproof, lights in the dark).
+- **Where it shows:** next to the session, never in it - `/week`, the morning message (each ride/run of
+  today), the dashboard's 7-day card (`days[].weather`). A new forecast doesn't change the locked plan.
+- **The weekend long ride** (`schedule._weather_weekend`, inside `build`): when its day says indoor and the
+  other weekend day says outdoor, the two days swap - only if no hard days end up back to back (Fri-Sat,
+  Sat-Sun, Sun-Mon), neither day is pinned, off, limited below a long ride or already fixed, and within 6
+  days. The long ride's note says why. The move is kept in `state/weather_moves.json` and holds until the
+  new day turns indoor itself, so the plan doesn't flip with each forecast update.
+
 ### 4.16 Device check (`core/devices.py`, in `scripts/check_health.py`)
 
 - **The watch:**
@@ -1075,7 +1107,7 @@ days the night was in before the decision, the median arrival time and the delay
 | `.env.example` | The names of every environment variable (DB URLs, Intervals.icu, Garmin, Gemini, Ollama, Withings, Strava, Telegram, optional settings) with no values | The template for the real `.env`; documents what must be configured |
 | `.gitignore` | Excludes secrets, tokens, `logs/`, `state/`, `venv/`, `web/node_modules`, `web/dist` | Keeps credentials and runtime data out of GitHub |
 | `ARCHITECTURE.md` | This document | The map of the system |
-| `tests/` | pytest suite (279 tests): the 7-day plan (spacing, adapting, two sessions on one day, readiness, availability, tests, long-run growth, compliance), readiness/target/injury rules, the morning wait for last night's data, today's locked plan (decided once, changed only by worse readiness or availability, the message version) and the readiness trim written into the plan's text, the midday log, the twice-weekly resting HR, the weekly review (menu, validation, apply once, expiry), the dated comeback ramp, the plan-relative form lines and strain-gated monotony, workout text, queued pushes after the morning check and the pinned-session checker and pinned tests / gym add-ons, the gym log, progression levels, the progress check, durability, the aerobic Build gate and the FTP rule, workout fueling, impact load, the Strava facts line, the illness early warning and the check-in, the Telegram outbox (notifications and replies in the coach's context), dashboard chat jobs (an answer survives a dropped connection), the test calendar and the thresholds (DFA-alpha1, LT1, Zone 2, critical speed), daily carbs, the low-energy check, the weight (last weigh-in, each sent once), goals, the adjustment review and the device check, the last 7 days (planned vs done, grades). structured pins, the self-check rules, replay keys, the night-arrival log; and the recorded real days in `state/golden/` replayed through the self-check (`test_golden_days.py`, skipped without recordings). Everything else the code would read is patched in - no database, files or APIs | Changing one rule can't quietly break another; run before every commit |
+| `tests/` | pytest suite (303 tests): the 7-day plan (spacing, adapting, two sessions on one day, readiness, availability, tests, long-run growth, compliance), readiness/target/injury rules, the morning wait for last night's data, today's locked plan (decided once, changed only by worse readiness or availability, the message version) and the readiness trim written into the plan's text, the midday log, the twice-weekly resting HR, the weekly review (menu, validation, apply once, expiry), the dated comeback ramp, the plan-relative form lines and strain-gated monotony, workout text, queued pushes after the morning check and the pinned-session checker and pinned tests / gym add-ons, the gym log, progression levels, the progress check, durability, the aerobic Build gate and the FTP rule, workout fueling, impact load, the Strava facts line, the illness early warning and the check-in, the Telegram outbox (notifications and replies in the coach's context), dashboard chat jobs (an answer survives a dropped connection), the test calendar and the thresholds (DFA-alpha1, LT1, Zone 2, critical speed), daily carbs, the low-energy check, the weight (last weigh-in, each sent once), goals, the adjustment review and the device check, the last 7 days (planned vs done, grades). structured pins, the self-check rules, replay keys, the night-arrival log, the goal-gap lever, training weather (verdicts, kit, the weekend move); and the recorded real days in `state/golden/` replayed through the self-check (`test_golden_days.py`, skipped without recordings). Everything else the code would read is patched in - no database, files or APIs | Changing one rule can't quietly break another; run before every commit |
 | `requirements-dev.txt` | pytest | Test runner only |
 | `requirements.txt` | Pinned Python dependencies (FastAPI, LangGraph/LangChain, Ollama + Gemini bindings, psycopg2, python-telegram-bot…) | Makes the `venv` reproducible |
 | `app.py` | The FastAPI app: serves the React dashboard and PWA files, the `/classic` chat page, `/chat` SSE streaming and `/sync-data`; includes the `/api` router and the login (`core/web_auth.py`) | The main web process and the target of the 30-min sync cron |
@@ -1115,14 +1147,14 @@ days the night was in before the decision, the median arrival time and the delay
 | `mechanical.py` | Impact load: running, hills and leg day in km-equivalents, its acute:chronic EWMA ratio next to the cardio ratio | The second load stream; limits running, not riding |
 | `injury_checks.py` | Deterministic risk checks (load, intensity distribution, recovery, drift, biomechanics, subjective, running) against personal baselines, plus text/Markdown renderers | Injury agent, coach tool, dashboard card, readiness input |
 | `feedback.py` | Session RPE/legs and the morning check-in: what to ask, saving taps, readiness signals, coach context | The athlete's own voice in readiness and the plan |
-| `availability.py` | `state/availability.json`: days off / limited days / planned sessions as exact dates, self-expiring into history; day status, unavailable days, last illness, coach context | Plans around sickness, travel and busy days, and resumes by itself |
+| `availability.py` | `state/availability.json`: days off / limited days / planned sessions as exact dates, self-expiring into history (housekeeping by the real date only, never a day ahead - 2026-12-08); day status, unavailable days, last illness, coach context | Plans around sickness, travel and busy days, and resumes by itself |
 | `next_session.py` | The one shared next-session decision: the session from the plan in code, the coach's why; `refresh()` re-decides a stale one (24 h without an activity, every morning, the plan's session changed); chat changes as proposals that Apply pins to their day | Keeps Strava, the dashboard, the briefing and chat consistent, and never lets a skipped session sit there |
 | `periodization.py` | Adaptive phase engine: replays closed weeks (completed/partial/missed), rolling Base→Build gate, CTL-drop step-back, form/HRV-timed deloads, CTL-based targets, projection; `hrv_trend()` and the graded `return_status()` | Decides what phase each week is and why, and how to come back after days off |
 | `plan.py` | Session classification (endurance/SST/VO2/run/weights; runs as quality/long/easy), planned vs done per week, plan summary for prompts (with the 7-day plan) | The plan card and the coach's view of "what's left this week" |
 | `progression.py` | Progression levels: dose ladders per quality type, the replay of sessions done (interval detection, HR zones, compliance, RPE), the next dose | Sizes every quality session from what was actually done |
 | `nutrition.py` | Fueling per workout (carbs before, per hour during, protein and carbs after) and per day (`daily_carbs`: g/kg carbs by the day's training, protein), §4.13 | The `Fuel:` line on every workout, the 🍝 line on every day |
 | `energy.py` | Low-energy check: weight trend (Withings) vs CTL, §4.13 | Catches under-eating for the load before performance stalls |
-| `goals.py` | The athlete's goals (`state/goals.json`): FTP path to a target date, half-marathon pace readiness, §4.14 | On track / behind from the numbers |
+| `goals.py` | The athlete's goals (`state/goals.json`): FTP path to a target date, half-marathon pace readiness; the goal-gap lever (one more bike quality session for 4 weeks when the FTP goal stays behind), §4.14 | On track / behind from the numbers, and a lever when it lasts |
 | `adjustments.py` | Nightly markers snapshot, the adjustment log, the quarterly review, §4.15 | Learns what works for this athlete |
 | `devices.py` | Device gaps: watch measurements, activities without HR / power, weigh-ins, §4.16 | Asks the athlete to check a device before the coach runs blind |
 | `durability.py` | Durability: steady-ride heart-rate drift, the aerobic-base test for Build, best power after 15 kJ/kg from the power stream (cached) | Fatigue resistance as a marker, and when Build can start |
@@ -1136,6 +1168,7 @@ days the night was in before the decision, the median arrival time and the delay
 | `race_planner.py` | Deterministic race plan (course, pacing, fuelling, caffeine, taper, race week) and post-race review | Racing agent output; the dashboard race card |
 | `races.py` | Races from the Intervals.icu calendar (`fetch_races` for any range, `fetch_upcoming_races`; with description parsing) and past races from history | Race lists for the agents, briefing, dashboard and the race-anchored plan |
 | `weather.py` | Open-Meteo geocoding, forecast and 5-year climatology | Race-day conditions for pacing and fuelling |
+| `training_weather.py` | Training weather: outside or trainer, the best window, the kit; the weekend long ride moved to the better day (§4.20) | Sessions fit the weather without changing the locked plan |
 | `llm.py` | LLM factories: `local_llm` (Ollama `qwen3:8b`, thinking off, 8k context, 30 min keep-alive) and `gemini_llm` (`gemini-pro-latest`), each tagged with the component using it | One local model for everything (the GPU never reloads); every LLM call is logged |
 | `claude_agent.py` | `claude_or_gemini` / `ask_claude`: answers one agent's question with Claude Code (Claude Agent SDK) on the subscription - the agent's own prompt, the tools it passes as an in-process MCP server, no built-in tools, settings or CLAUDE.md; logged to `api_calls` as `claude` (cost 0) | The default chat model, with Gemini as fallback |
 | `api_log.py` | Records every outgoing call into `api_calls`: LangChain usage callback (tokens, cost estimate, price table), `requests` hook for HTTP services, `trigger()` reason tags | Source data for the System page and Gemini cost tracking |

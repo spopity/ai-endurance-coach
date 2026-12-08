@@ -278,6 +278,15 @@ export interface WeekDay {
   sessions: WeekSession[];
   rest: boolean;
   fuel?: DayFuel | null;
+  weather?: DayWeather | null;
+}
+
+export interface DayWeather {
+  verdict: "outdoor" | "marginal" | "indoor";
+  text: string;
+  reasons: string[];
+  kit: string | null;
+  sport: string;
 }
 
 export interface Goal {

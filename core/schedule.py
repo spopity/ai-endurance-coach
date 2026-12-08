@@ -918,6 +918,77 @@ def _return_status(today: date) -> dict:
         return {}
 
 
+# --- the weather (core/training_weather.py) ---
+WEATHER_LONG_RIDE_MIN = 150   # the window a long ride needs, for the weekend choice
+
+
+def _session_min(s: dict) -> int:
+    """A session's length from its text (the biggest "N min" / "N-M min"), else what its kind needs."""
+    found = [int(b or a) for a, b in MINUTES_RE.findall(s.get("detail") or "")]
+    return max(found) if found else NEEDS.get(s["kind"], 60)
+
+
+def _day_weather(d: date, sessions: list[dict]) -> dict | None:
+    """The outlook for the day's outdoor session (the first ride or run): {verdict, text, ...}."""
+    s = next((x for x in sessions if x["sport"] in ("ride", "run")), None)
+    if not s or s["kind"] in TESTS:
+        return None
+    try:
+        from core import training_weather
+        o = training_weather.outlook(d, s["sport"], _session_min(s))
+        return o and {k: o.get(k) for k in ("verdict", "text", "reasons", "kit", "from", "to")} | {"sport": s["sport"]}
+    except Exception as e:
+        logger.warning(f"Weather for {d} unavailable: {e}")
+        return None
+
+
+def _weather_weekend(days: list[dict], hard_before: set, today: date) -> dict:
+    """Swaps a weekend's two days when the long ride's day is clearly bad and the other clearly good
+    (core/training_weather.weekend_move), if no hard days end up back to back and neither day is
+    pinned, off, limited below a long ride or already fixed. Returns {new day of the long ride: why}."""
+    try:
+        from core import training_weather as tw
+    except Exception:
+        return {}
+    by_date = {d["date"]: d for d in days}
+
+    def hard(day: date, swapped: dict) -> bool:
+        ks = swapped.get(day, by_date[day]["sessions"] if day in by_date else None)
+        if ks is None:
+            return day in hard_before
+        return any(k in HARD and SPORT[k] != "gym" for k in ks)
+
+    moved = {}
+    for sat in [d for d in days if d["date"].weekday() == 5]:
+        sun = by_date.get(sat["date"] + timedelta(days=1))
+        if not sun or (sat["date"] - today).days > tw.HORIZON_DAYS:
+            continue
+        long_day = sat if "long_ride" in sat["sessions"] else sun if "long_ride" in sun["sessions"] else None
+        other = sun if long_day is sat else sat
+        if not long_day or any(x["off"] or x["pin"] or x.get("frozen") for x in (sat, sun)) \
+                or (other["max_minutes"] and other["max_minutes"] < NEEDS["long_ride"]):
+            continue
+        try:
+            m = tw.weekend_move(sat["date"], sun["date"], long_day["date"], WEATHER_LONG_RIDE_MIN)
+        except Exception as e:
+            logger.warning(f"Weekend weather check failed: {e}")
+            continue
+        if not m:
+            continue
+        swapped = {sat["date"]: list(sun["sessions"]), sun["date"]: list(sat["sessions"])}
+        fri, mon = sat["date"] - timedelta(days=1), sun["date"] + timedelta(days=1)
+        if any(hard(a, swapped) and hard(b, swapped) for a, b in ((fri, sat["date"]), (sat["date"], sun["date"]),
+                                                                  (sun["date"], mon))):
+            logger.info(f"Weekend weather move {long_day['date']} -> {m['to']} skipped: hard days back to back.")
+            continue
+        sat["sessions"], sun["sessions"] = swapped[sat["date"]], swapped[sun["date"]]
+        moved[m["to"]] = m["why"]
+        if not m["kept"]:
+            tw.save_move(long_day["date"].isoformat(), m["to"].isoformat(), m["why"])
+            logger.info(f"Long ride {m['why']}")
+    return moved
+
+
 def build(today: date | None = None, readiness: dict | None = None, use_lock: bool = True) -> dict:
     """The next 7 days. `readiness` (core/readiness) shapes day 1; fetched when not given.
     Today's locked plan (core/today.py) is kept as it is unless use_lock=False (the lock itself
@@ -1030,6 +1101,7 @@ def build(today: date | None = None, readiness: dict | None = None, use_lock: bo
         hard_before |= {d["date"] for d in seg if any(s in HARD for s in d["sessions"])}
         info["monday"] = monday
         weeks.append(info)
+    weather_moved = _weather_weekend(days, hard_before, today)
     if frozen:
         frozen["off"] = False
     elif days and days[0]["date"] == today and not done_today:
@@ -1089,6 +1161,8 @@ def build(today: date | None = None, readiness: dict | None = None, use_lock: bo
                 title = "Gym - light full body" if LEG_WORDS.search(detail) else "Gym - light"
             if k == "ftp_test" and pinned and RAMP_RE.search(detail):
                 title = "FTP ramp test"
+            if k == "long_ride" and day["date"] in weather_moved:
+                note = "; ".join(x for x in (note, weather_moved[day["date"]]) if x)
             sessions.append({"kind": k, "sport": SPORT[k], "title": title, "detail": detail,
                              "hard": k in HARD, "key": k in KEY_WEIGHT, "pinned": pinned, "note": note,
                              "adjust": adjust})
@@ -1096,6 +1170,7 @@ def build(today: date | None = None, readiness: dict | None = None, use_lock: bo
             "date": day["date"].isoformat(), "weekday": WEEKDAY[day["date"].weekday()],
             "status": day["status"], "max_minutes": day["max_minutes"],
             "sessions": sessions, "rest": not day["off"] and not sessions,
+            "weather": _day_weather(day["date"], sessions),
         })
     _add_daily_fuel(out_days, t.get("weight"))
     return {
@@ -1185,6 +1260,8 @@ def markdown(plan: dict | None = None) -> str:
             tag = " 📌" if s["pinned"] else " 🔥" if s["hard"] and s["sport"] != "gym" else ""
             lines.append(f"{EMOJI[s['sport']]} {s['title']}{tag}: {s['detail']}"
                          + (f" _({s['note']})_" if s["note"] else ""))
+        if d.get("weather"):
+            lines.append(d["weather"]["text"])
         if fuel:
             lines.append(fuel)
     if plan["dropped"]:

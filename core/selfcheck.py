@@ -46,12 +46,16 @@ def read_only():
         hit = workouts._pin_cache().get(key)
         return hit if hit and hit.get("workout") else None
 
+    from core import training_weather
+    saved_move = training_weather.save_move
     schedule._save_today_plan = lambda *a, **k: None
     workouts.pinned_steps = cached_steps
+    training_weather.save_move = lambda *a, **k: None
     try:
         yield
     finally:
         schedule._save_today_plan, workouts.pinned_steps = saved
+        training_weather.save_move = saved_move
 
 
 class _Report:
@@ -161,6 +165,17 @@ def check_pin_reading(r: _Report, plan: dict):
                 r.bug("pin misread", f"{text[:70]!r} is a {sport}; the plan reads {kinds}", day["date"])
 
 
+def check_availability(r: _Report, today: date):
+    """Nothing still current sits in the history (where the plan no longer sees a pinned session)."""
+    from core import availability
+    with availability._locked():
+        data = availability._read_raw()
+    for e in data["history"]:
+        if e.get("dates") and max(e["dates"]) >= today.isoformat():
+            r.bug("availability archived early", f"{e['kind']} {e['dates'][0]}..{e['dates'][-1]} "
+                  f"({(e.get('session') or e.get('note') or '')[:50]!r}) is in the history, still current", e["dates"][-1])
+
+
 def check_lock(r: _Report, plan: dict, today: date):
     """Today's locked sessions (minus what's done) = the plan's today, word for word."""
     from core import today as today_plan
@@ -252,6 +267,7 @@ def run(now: datetime | None = None) -> dict:
             done = r.guard("done sessions", schedule._done, monday - timedelta(days=1), today) or []
             r.guard("week rules", check_days, r, plan, "plan", today, done)
             r.guard("pins read right", check_pin_reading, r, plan)
+            r.guard("availability intact", check_availability, r, today)
             r.guard("today = lock", check_lock, r, plan, today)
             r.guard("next session = plan", check_next_session, r, now)
             r.guard("workouts", check_workouts, r, plan, today)
@@ -260,6 +276,7 @@ def run(now: datetime | None = None) -> dict:
         preview = r.guard("tomorrow builds", schedule.build, tomorrow, {"level": "green"}, False)
         if preview:
             r.guard("tomorrow's rules", check_days, r, preview, "tomorrow", tomorrow, [])
+            r.guard("availability intact after tomorrow", check_availability, r, today)
             if preview["days"] and preview["days"][0]["date"] != tomorrow.isoformat():
                 from core import availability
                 st = availability.day_status(tomorrow)

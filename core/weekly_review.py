@@ -40,6 +40,8 @@ ACTIONS = {
     "pin": "put a specific session on a specific day of the next 7 days. "
            "Params: {\"date\": \"YYYY-MM-DD\", \"session\": str}.",
 }
+# Made by code, never by the AI (core/goals.py: the FTP goal behind its path for 2+ weeks).
+CODE_ACTIONS = {"goal_lever"}
 
 SYSTEM_PROMPT = """You are the head coach doing the WEEKLY REVIEW of a self-coached endurance athlete's plan.
 The day-to-day decisions are made elsewhere; your job is to step back once a week and judge whether the
@@ -57,6 +59,9 @@ How to judge, as an experienced endurance coach would:
   the readiness rules were relaxed on purpose (single signals trim a session instead of cancelling it).
   Don't propose tightening those.
 - Numbers come from the facts: quote them, never invent or recompute them.
+- `goal_gap` (when present) means the FTP goal has been behind its path for 2+ weeks; code then adds its own
+  proposal (one easy ride -> one more quality ride for 4 weeks), or `goal_lever` shows one already running.
+  Mention it in the summary with the numbers; don't propose a second change for the same gap.
 - No change is a valid outcome. Propose only what the facts justify; say why in one or two sentences with
   the numbers.
 
@@ -121,7 +126,7 @@ def last_week(today: date) -> dict:
 
 def facts(today: date) -> dict:
     from graph import global_preprocessor
-    from core import periodization
+    from core import goals, periodization
     ctx = global_preprocessor({})["metrics_context"]
     prev = previous(today)
     return {
@@ -130,11 +135,21 @@ def facts(today: date) -> dict:
                           "choices": list(periodization.RAMP_CHOICES),
                           "applies_while_ctl_under": periodization.COMEBACK_CTL},
         "guidance_now": guidance(today),
-        "night_data_arrival": _night_arrival(),   # is last night's sleep/HRV in before the morning decision?
+        "night_data_arrival": _night_arrival(),
+        "goal_gap": _safe(lambda: goals.goal_gap(today)),
+        "goal_lever": _safe(lambda: goals.lever_pending(today)),   # is last night's sleep/HRV in before the morning decision?
         "previous_review": prev and {"date": prev["date"], "proposals": [
             {k: p.get(k) for k in ("action", "params", "title", "status")} for p in prev["proposals"]]},
         "coach_context": ctx,
     }
+
+
+def _safe(fn):
+    try:
+        return fn()
+    except Exception as e:
+        logger.warning(f"Weekly review fact unavailable: {e}")
+        return None
 
 
 def _night_arrival() -> dict | None:
@@ -159,6 +174,14 @@ def _validate(p: dict, today: date) -> str | None:
     """Why a proposal can't be offered, or None when it can."""
     from core import availability, periodization, push
     a, params = p.get("action"), p.get("params") or {}
+    if a in CODE_ACTIONS:
+        if not p.get("by_code"):
+            return "only code proposes a goal lever"
+        from core import goals
+        if goals.lever_pending(today):
+            return "a goal lever is already running"
+        return None if params.get("lever") == "bike_quality" and 2 <= int(params.get("weeks", 0)) <= 6 \
+            else "goal lever params"
     if a not in ACTIONS:
         return f"unknown action {a!r}"
     if a == "guidance":
@@ -240,6 +263,24 @@ def previous(today: date) -> dict | None:
     return load(names[-1]) if names else None
 
 
+def _lever_proposal(fx: dict, today: date) -> dict | None:
+    """The goal-gap lever (core/goals.py), when the gap is there, none runs and it would change a week."""
+    from core import goals, periodization
+    gap = fx.get("goal_gap")
+    if not gap or fx.get("goal_lever"):
+        return None
+    start = periodization.monday(today) + timedelta(days=7)
+    weeks = goals.lever_weeks(start)
+    if not weeks:
+        return None
+    listed = ", ".join(f"{date.fromisoformat(w):%d %b}" for w in weeks)
+    return {"action": "goal_lever", "by_code": True,
+            "params": {"goal": "ftp", "lever": "bike_quality", "weeks": goals.LEVER_WEEKS},
+            "title": f"FTP goal lever: a second bike quality session for {goals.LEVER_WEEKS} weeks",
+            "why": (f"{gap['text']}. One easy ride becomes a quality ride in the weeks of {listed} (the others already "
+                    "have two, or are recovery weeks); it ends by itself.")}
+
+
 def run(today: date | None = None) -> dict:
     """Writes this week's review (replacing one already written today) and returns it."""
     from core.schedule import TZ
@@ -247,7 +288,8 @@ def run(today: date | None = None) -> dict:
     fx = facts(today)
     raw = ask(fx, today)
     proposals = []
-    for p in raw.get("proposals") or []:
+    lever_p = _lever_proposal(fx, today)
+    for p in ([lever_p] if lever_p else []) + (raw.get("proposals") or []):
         if len(proposals) == MAX_PROPOSALS:
             break
         problem = _validate(p, today)
@@ -256,7 +298,7 @@ def run(today: date | None = None) -> dict:
             continue
         proposals.append({"id": len(proposals), "action": p["action"], "params": p.get("params") or {},
                           "title": str(p.get("title") or p["action"])[:120], "why": str(p.get("why") or "")[:MAX_TEXT],
-                          "status": "pending"})
+                          "status": "pending", **({"by_code": True} if p.get("by_code") else {})})
     prev = previous(today)
     if prev:   # a new review replaces the last one's open proposals
         for p in prev["proposals"]:
@@ -326,6 +368,11 @@ def resolve(review_date: str, pid: int, apply: bool, today: date | None = None) 
             st = push.start(params["kind"], int(params.get("days", push.DEFAULT_DAYS)), note="weekly review",
                             today=today)
             done = f"push running until {st.get('until') or 'its end'}"
+        elif a == "goal_lever":
+            from core import goals
+            start = periodization.monday(today) + timedelta(days=7)
+            v = goals.set_lever(params["goal"], params["lever"], start, int(params["weeks"]), p["why"])
+            done = f"from {start:%a %d %b} to {date.fromisoformat(v['until']):%a %d %b}"
         else:   # pin
             d = date.fromisoformat(params["date"])
             availability.add("planned", d, 1, note="weekly review", session=params["session"].strip())
@@ -337,7 +384,7 @@ def resolve(review_date: str, pid: int, apply: bool, today: date | None = None) 
     p["applied_at"] = datetime.now(TZ).isoformat(timespec="minutes")
     _save(review)
     adjustments.log("review", p["title"], p["why"], today, action=a, params=params)
-    if a in ("pin", "push", "guidance"):
+    if a in ("pin", "push", "guidance", "goal_lever"):
         try:
             from core.next_session import replan
             replan()

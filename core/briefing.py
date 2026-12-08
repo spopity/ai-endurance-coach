@@ -198,6 +198,21 @@ def _workout_block(w: dict, steps: bool = True) -> str:
     return f"{head}\n```\n{w['description'].strip()}\n```"
 
 
+def _weather_line(day: dict, w: dict) -> str | None:
+    """Outside or on the trainer, when, what to wear (core/training_weather.py) - next to the session,
+    never in it, so a new forecast doesn't change the locked plan."""
+    if w.get("sport") not in ("ride", "run") or w.get("kind") in ("ftp_test", "run_test") or w.get("done"):
+        return None
+    try:
+        from core import training_weather
+        o = training_weather.outlook(date.fromisoformat(day["date"]), w["sport"],
+                                     round((w.get("moving_time_sec") or 3600) / 60))
+        return o and o["text"]
+    except Exception as e:
+        logger.warning(f"Weather line unavailable: {e}")
+        return None
+
+
 def today_section(plan: dict | None, day: dict, why: str | None = None, steps: bool = True) -> str:
     """Markdown for today's sessions: `plan` is the locked plan (None = provisional, before the
     morning check), `day` is core/workouts.for_day(today)."""
@@ -215,6 +230,8 @@ def today_section(plan: dict | None, day: dict, why: str | None = None, steps: b
     for w in ws:
         lines.append("")
         lines.append(_workout_block(w, steps))
+        if (weather := _weather_line(day, w)):
+            lines.append(weather)
     why = why or (plan or {}).get("why")
     if why:
         lines += ["", f"*{why}*"]

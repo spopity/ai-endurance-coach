@@ -49,6 +49,9 @@ def _no_ftp_lookup(monkeypatch, tmp_path, request):
     monkeypatch.setattr(periodization, "ramp_history", lambda: [(periodization.COMEBACK_FROM, periodization.COMEBACK_RAMP)])
     monkeypatch.setattr(periodization, "current_block", lambda today: None)
     monkeypatch.setattr(readiness, "_form_lines", lambda: None)
+    from core import training_weather
+    monkeypatch.setattr(training_weather, "forecast", lambda: None)      # no network; weather tests pass their own
+    monkeypatch.setattr(training_weather, "save_move", lambda *a, **k: None)
 
 
 @pytest.fixture(autouse=True)
