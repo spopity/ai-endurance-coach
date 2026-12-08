@@ -137,6 +137,11 @@ async def run_sync(days: int = SYNC_WINDOW_DAYS) -> str:
     except Exception as e:
         logger.warning(f"Garmin sync failed: {e}")
         parts.append("Garmin health: sync failed")
+    try:   # when last night's sleep / HRV first reached us (core/night_arrival.py)
+        from core import night_arrival
+        await asyncio.to_thread(night_arrival.note)
+    except Exception as e:
+        logger.warning(f"Night arrival log failed: {e}")
     try:
         # Before the profile: the last weigh-in is the profile weight (core/weight.py). A weigh-in is
         # sent on to Intervals.icu and Strava once.

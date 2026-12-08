@@ -3,6 +3,7 @@ Agent tools shared between specialists (ai_coach, athlete_twin, racing_strategy)
 history and run simulations through exactly the same code.
 """
 import json
+from typing import Literal, Optional
 
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
@@ -16,6 +17,7 @@ from core.metrics import search_historical_activities, get_activity_details, get
 from core.pacing import analyze_power_pacing
 from core.simulators import project_training_load, estimate_ride_time
 from core.races import list_upcoming_races
+from core.schedule import GYM_KINDS as GYM_KIND_NAMES, PIN_KINDS
 from core.race_planner import build_race_plan, review_race
 
 historical_tool = StructuredTool.from_function(
@@ -238,18 +240,41 @@ race_review_tool = StructuredTool.from_function(
 )
 
 
+# What a pinned session's `kind` means (core/schedule.make_parts): the plan counts the day by kind.
+KINDS_DOC = ("Kind of the main session - what the plan counts it as: bike_q (a hard ride: sweet spot, threshold, "
+             "VO2max, tempo, hills), long_ride, ride (easy), run_q (a hard run), long_run, run (easy), ftp_test (any "
+             "FTP test: ramp, 20 min), run_test (CS / 5k test), gym_legs (heavy legs), gym_upper (upper body, full "
+             "body or light gym), gym_core (core + mobility).")
+
+
 def build_propose_session_tool(turn_id: str) -> StructuredTool:
     """Tool for ai_coach in a live chat turn only (not the briefing or automatic decisions):
     drafts a change to the next session. It changes nothing by itself - the athlete gets
     Apply/Discard buttons, and only Apply pins it to its day (core/next_session.py)."""
     from core.next_session import ProposalError, propose
 
-    def propose_next_session_change(session: str, why: str) -> str:
+    from core.schedule import make_parts, parts_label
+
+    class ProposeArgs(BaseModel):
+        session: str = Field(description="The main session in one line: sport, duration and intensity/targets "
+                                          "(watts for rides, HR or feel for runs) - the FULL session, no readiness "
+                                          "trims. A rest day isn't a session: use record_availability (unavailable).")
+        kind: Literal[PIN_KINDS] = Field(description=KINDS_DOC)
+        why: str = Field(description="One short reason, e.g. 'Swapped the run for a ride at the athlete's request'.")
+        addon: Optional[str] = Field(None, description="Only when the day has a second session (always gym), in "
+                                                        "one line, e.g. 'Light full-body strength 30 min, 2 sets'.")
+        addon_kind: Optional[Literal[GYM_KIND_NAMES]] = Field(None, description="The add-on's kind.")
+
+    def propose_next_session_change(session: str, kind: str, why: str, addon: Optional[str] = None,
+                                    addon_kind: Optional[str] = None) -> str:
         try:
-            p = propose(turn_id, session, why)
+            parts = make_parts(session, kind, addon, addon_kind)
+            p = propose(turn_id, session, why, parts=parts)
+        except ValueError as e:
+            return f"Could not propose the change: {e}. Fix the kind or the add-on and call again."
         except ProposalError as e:
             return f"Could not propose the change: {e}"
-        return (f"Proposal #{p['id']} saved as PENDING. Nothing has changed yet: the athlete now sees Apply / "
+        return (f"Proposal #{p['id']} saved as PENDING, planned as: {parts_label(parts)}. Nothing has changed yet: the athlete now sees Apply / "
                 "Discard buttons under your reply, and only Apply makes it the session of the next training day "
                 "everywhere (plan, workouts, briefing). Tell them that in one short line - do not claim the plan is "
                 "already updated.")
@@ -257,16 +282,16 @@ def build_propose_session_tool(turn_id: str) -> StructuredTool:
     return StructuredTool.from_function(
         func=propose_next_session_change,
         name="propose_next_session_change",
+        args_schema=ProposeArgs,
         description=(
             "Draft a change to the athlete's next session (`next_session_decided`) for them to approve. "
             "Call it ONLY when the athlete explicitly asks to update, save, change or swap their planned/next "
             "session (e.g. 'update my plan', 'save that', 'swap today's run for the ride we discussed'). NEVER "
             "call it on your own initiative, and never just because you suggested a different session - then "
             "offer it instead ('want me to make that your next session?'). For a specific date use `plan_session`. "
-            "`session`: one line with sport, duration and intensity/targets (watts for rides, HR or feel for runs) "
-            "or 'Rest' - the FULL session, no readiness trims (readiness is applied in code on the day). `why`: one "
-            "short reason, e.g. 'Swapped the run for a ride at the athlete's request'. Never drop or move another "
-            "session (e.g. the gym) unless the athlete asked for exactly that."
+            "Give the main session's `kind` (the plan counts it by kind, not by its words) and a gym add-on "
+            "separately in `addon`. Never drop or move another session (e.g. the gym) unless the athlete asked "
+            "for exactly that."
         ),
     )
 
@@ -384,23 +409,31 @@ def build_availability_tools(turn_id: str | None = None) -> list[StructuredTool]
                                           "for runs), e.g. 'Long endurance ride 3 h Zone 2 (157-211 W)'. The FULL "
                                           "session as planned: no readiness trims ('~20% lighter', 'trimmed', one rep "
                                           "fewer) - readiness is applied in code on the day itself.")
+        kind: Literal[PIN_KINDS] = Field(description=KINDS_DOC)
+        addon: Optional[str] = Field(None, description="Only when the day has a second session (always gym), in "
+                                                        "one line, e.g. 'Light full-body strength 30 min, 2 sets, "
+                                                        "nothing heavy'. Not part of `session`.")
+        addon_kind: Optional[Literal[GYM_KIND_NAMES]] = Field(None, description="The add-on's kind.")
         note: str = Field("", description="Why, in a few words, e.g. 'moved from Tuesday - swapped with the intervals'.")
 
-    def plan_session(day: str, session: str, note: str = "") -> str:
+    def plan_session(day: str, session: str, kind: str, addon: Optional[str] = None,
+                     addon_kind: Optional[str] = None, note: str = "") -> str:
         from core.next_session import ProposalError, propose
         if not turn_id:
             return "Not saved: moving sessions needs a live chat."
         d = date.fromisoformat(day)
         if availability.day_status(d) and availability.day_status(d)["kind"] in availability.NO_TRAINING:
             return f"Not saved: {day} is saved as a no-training day - cancel that first."
+        from core.schedule import make_parts, parts_label
         try:
-            p = propose(turn_id, session, note, day=d, note=note)
+            parts = make_parts(session, kind, addon, addon_kind)
+            p = propose(turn_id, session, note, day=d, note=note, parts=parts)
+        except ValueError as err:
+            return f"Not saved: {err}. Fix the kind or the add-on and call again."
         except ProposalError as err:
             return f"Not saved: {err}"
-        from core.schedule import TITLES, pin_sessions
-        read_as = " + ".join(TITLES[k] for k, _ in pin_sessions(session))
-        return (f"Proposal #{p['id']} for {day} saved as PENDING: {session}. The plan reads it as: {read_as} - if "
-                "that isn't what you meant, rewrite the session text. Nothing has changed yet - the athlete "
+        return (f"Proposal #{p['id']} for {day} saved as PENDING: {p['session']}. Planned as: {parts_label(parts)} - "
+                "if that isn't what you meant, call again with the right kind. Nothing has changed yet - the athlete "
                 "sees Apply / Discard under your reply (all days of this conversation together); Apply pins it to "
                 "that day, and readiness is applied on the day itself. Tell them that in one short line, with the "
                 "date(s); don't claim it's already planned.")

@@ -224,7 +224,10 @@ venv/bin/python scripts/create_database.py
 
 Tests (no database or API needed): `pip install -r requirements-dev.txt`, then
 `venv/bin/python -m pytest tests`. `deploy/pre-commit` runs them before every commit
-(`cp deploy/pre-commit .git/hooks/`).
+(`cp deploy/pre-commit .git/hooks/`), and `deploy/post-commit` runs the self-check on your live
+plan after every commit (`cp deploy/post-commit .git/hooks/`). To keep a real day as a test, record
+it (`sudo -u coach venv/bin/python scripts/self_check.py --record NAME --note "..."`): it goes to
+`state/golden/` (your own data - never commit it) and `tests/test_golden_days.py` replays it.
 
 This creates the database named in `DATABASE_URL` and applies every migration in
 `db/migrations/` in order. It's safe to re-run: applied migrations are tracked in
@@ -407,6 +410,7 @@ cd web && npm run dev     # Vite dev server; proxies /api to localhost:8000
 | `ai-coach-strava-names.timer` | Nightly Strava → Intervals.icu name sync, 04:15 |
 | `ai-coach-backup.timer` | Nightly at 02:45: encrypted, verified backup of the database and `state/` to `/var/backups/ai-coach` (14 daily + 8 weekly kept), mirrored to a NAS if `NAS_*` is set |
 | `ai-coach-health.timer` | Hourly: Telegram alert when a service keeps failing, credits or a login run out, the backup is stale, Garmin data stops or a unit fails |
+| `ai-coach-selfcheck.timer` | 21:00 (Europe/Bratislava - edit `OnCalendar` for your time zone): checks that every channel shows the same, sane plan; Telegram on a problem |
 
 The services run as an unprivileged system user `coach`, sandboxed so that they can
 only write `state/` and `logs/`. Create it and hand it those folders and read access to
@@ -432,7 +436,7 @@ sudo systemctl enable --now ai-coach-v1 ai-coach-telegram
 sudo systemctl enable --now ai-coach-intervals-health.timer ai-coach-sync-check.timer ai-coach-plan.timer
 sudo apt install postgresql-client-16   # pg_dump for the backup
 sudo mkdir -p /var/backups/ai-coach && sudo chown coach:coach /var/backups/ai-coach && sudo chmod 750 /var/backups/ai-coach
-sudo systemctl enable --now ai-coach-backup.timer ai-coach-health.timer
+sudo systemctl enable --now ai-coach-backup.timer ai-coach-health.timer ai-coach-selfcheck.timer
 sudo cp deploy/logrotate-ai-coach /etc/logrotate.d/ai-coach   # logs of the short-lived jobs
 # only if you set up Strava:
 sudo systemctl enable --now ai-coach-strava-notes.timer ai-coach-strava-names.timer

@@ -1,0 +1,8 @@
+#!/bin/sh
+# After every commit: the self-check on the live data (scripts/self_check.py), so a change that
+# breaks what the athlete sees shows at once. Informational - the commit is already made.
+# Install: cp deploy/post-commit .git/hooks/ && chmod +x .git/hooks/post-commit
+cd "$(git rev-parse --show-toplevel)" || exit 0
+echo "Self-check on the live plan (the services still run the old code until restarted):"
+sudo -u coach venv/bin/python scripts/self_check.py 2>/dev/null | sed 's/^/  /'
+exit 0

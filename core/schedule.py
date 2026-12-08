@@ -267,6 +267,65 @@ def pin_kind(text: str) -> str:
     return pin_sessions(text)[0][0]
 
 
+# --- structured pins (2026-12-08) ---
+# A pin carries `parts`: [{kind, text}] - the main session and an optional add-on, each with its
+# kind - so the plan doesn't guess the kinds from the athlete's words. The coach's tools name the
+# kinds (agents/tools.py); a pin saved without them (the weekly review, an older proposal) gets
+# the text's reading frozen when it is saved, so what the athlete saw at Apply is what is planned.
+PIN_KINDS = tuple(SPORT)
+GYM_KINDS = ("gym_legs", "gym_upper", "gym_core")
+
+
+def make_parts(session: str, kind: str | None = None, addon: str | None = None,
+               addon_kind: str | None = None) -> list[dict]:
+    """The parts of a pinned day. With `kind` the coach said what the session is (and `addon`
+    is a second session that day, `addon_kind` its kind, default from its text); without, the
+    text is read (pin_sessions). Raises ValueError for an unknown kind or a clash."""
+    if not kind:
+        return [{"kind": k, "text": t} for k, t in pin_sessions(session)]
+    if kind not in SPORT:
+        raise ValueError(f"unknown session kind {kind!r} - one of {', '.join(PIN_KINDS)}")
+    parts = [{"kind": kind, "text": session.strip()}]
+    if (addon or "").strip():
+        ak = addon_kind or _gym_kind(addon.lower())
+        if ak not in SPORT:
+            raise ValueError(f"unknown add-on kind {ak!r} - one of {', '.join(PIN_KINDS)}")
+        if SPORT[ak] != "gym" and SPORT[kind] != "gym":
+            raise ValueError("two endurance sessions on one day - the add-on can only be gym")
+        if ak == kind:
+            raise ValueError("the add-on is the same kind as the main session")
+        parts.append({"kind": ak, "text": addon.strip()})
+    return parts
+
+
+def parts_text(parts: list[dict]) -> str:
+    """The pinned day as one line (what the athlete reads in availability, the coach's context)."""
+    return " + ".join(p["text"] for p in parts)
+
+
+def parts_label(parts: list[dict]) -> str:
+    """How the plan reads a pin: 'FTP test + Gym - light'."""
+    out = []
+    for p in parts:
+        title = TITLES[p["kind"]]
+        if SPORT[p["kind"]] == "gym" and PIN_LIGHT.search(p["text"]):
+            title = "Gym - light"
+        elif p["kind"] == "ftp_test" and RAMP_RE.search(p["text"]):
+            title = "FTP ramp test"
+        out.append(title)
+    return " + ".join(out)
+
+
+def pin_parts(pin: dict | None) -> dict:
+    """{kind: its text} of a pinned availability entry: its stored parts, else the text read."""
+    if not pin:
+        return {}
+    parts = pin.get("parts")
+    if parts and all(isinstance(p, dict) and p.get("kind") in SPORT for p in parts):
+        return {p["kind"]: p["text"] for p in parts}
+    return dict(pin_sessions(pin["session"]))
+
+
 def _days(start: date, avail: dict, n: int = DAYS) -> list[dict]:
     out = []
     for i in range(n):
@@ -276,7 +335,7 @@ def _days(start: date, avail: dict, n: int = DAYS) -> list[dict]:
         kind = st["kind"] if st else "available"
         out.append({"date": d, "status": kind, "max_minutes": st.get("max_minutes") if st else None,
                     "off": kind in availability.NO_TRAINING, "pin": pin and pin["session"],
-                    "sessions": []})
+                    "pin_parts": pin_parts(pin), "sessions": []})
     return out
 
 
@@ -928,7 +987,7 @@ def build(today: date | None = None, readiness: dict | None = None, use_lock: bo
     # Pinned sessions take their day first (and a pinned hard one counts for the spacing).
     for day in days:
         if day["pin"] and not day["off"] and not day.get("frozen"):
-            day["pinned"] = dict(pin_sessions(day["pin"]))   # {kind: its part of the text}
+            day["pinned"] = dict(day["pin_parts"])   # {kind: its part of the text}
             day["sessions"] += list(day["pinned"])
             if any(k in HARD for k in day["pinned"]):
                 hard_before.add(day["date"])

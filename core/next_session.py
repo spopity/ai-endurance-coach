@@ -21,6 +21,7 @@ The athlete can change it from a chat, but never silently: when they ask, the co
 calls propose() (a pending row in next_session_proposals), and the decision is only
 replaced when they tap Apply in Telegram or on the dashboard (apply_proposal).
 """
+import json
 import logging
 import re
 from datetime import date, datetime, timedelta, timezone
@@ -249,12 +250,18 @@ def _local_today():
     return local_today()
 
 
-def propose(turn_id: str, session: str, why: str = "", day=None, note: str = "") -> dict:
+def propose(turn_id: str, session: str, why: str = "", day=None, note: str = "",
+            parts: list[dict] | None = None) -> dict:
     """Stores a pending session for `day` (default: the next training day). Changes nothing the
     athlete sees until apply_proposal(). Pending proposals of earlier turns are discarded - only
-    the latest conversation's change counts; one turn may propose several days (a swap)."""
+    the latest conversation's change counts; one turn may propose several days (a swap).
+    `parts`: [{kind, text}] as the coach structured it (core/schedule.make_parts); without, the
+    text is read now, so the Apply card shows how the plan will read it."""
     if day is not None and day < _local_today():
         raise ProposalError(f"{day} is in the past.")
+    from core.schedule import make_parts, parts_text
+    parts = parts or make_parts(session)
+    session = parts_text(parts) if len(parts) > 1 else session
     conn = get_connection()
     try:
         with conn.cursor() as cur:
@@ -264,28 +271,41 @@ def propose(turn_id: str, session: str, why: str = "", day=None, note: str = "")
                         "WHERE status = 'pending' AND turn_id = %s AND day IS NOT DISTINCT FROM %s;", (turn_id, day))
             a = latest_activity()
             cur.execute("""
-                INSERT INTO next_session_proposals (turn_id, after_activity_id, session, why, day, note)
-                VALUES (%s, %s, %s, %s, %s, %s) RETURNING id;
+                INSERT INTO next_session_proposals (turn_id, after_activity_id, session, why, day, note, parts)
+                VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id;
             """, (turn_id, a["external_id"] if a else "-", session.strip(), (why or "").strip() or None, day,
-                  (note or "").strip() or None))
+                  (note or "").strip() or None, json.dumps(parts)))
             pid = cur.fetchone()["id"]
         conn.commit()
     finally:
         conn.close()
     logger.info(f"Session change proposed (#{pid}, turn {turn_id}, {day or 'next training day'}): {session!r}")
-    return {"id": pid, "session": session.strip(), "why": (why or "").strip() or None, "day": day}
+    return {"id": pid, "session": session.strip(), "why": (why or "").strip() or None, "day": day, "parts": parts}
 
 
 def _label(p: dict) -> str:
+    """One proposed day, with how the plan reads it ("-> FTP ramp test + Gym - light"), so a
+    misread shows before Apply."""
+    from core.schedule import parts_label
     d = p.get("day")
-    return f"{d:%a %d.%m.}: {p['session']}" if d else f"Next session: {p['session']}"
+    text = f"{d:%a %d.%m.}: {p['session']}" if d else f"Next session: {p['session']}"
+    try:
+        read = parts_label(p.get("parts") or make_parts_of(p["session"]))
+    except Exception:
+        read = None
+    return f"{text}\n   → planned as: {read}" if read else text
+
+
+def make_parts_of(session: str) -> list[dict]:
+    from core.schedule import make_parts
+    return make_parts(session)
 
 
 def proposal_for_turn(turn_id: str) -> dict | None:
     """The pending change a chat turn made (all its days), for the front-end to show Apply/Discard:
     {id, session, why}. Apply/Discard on that id covers every day of the turn."""
     rows = query("""
-        SELECT id, session, why, day FROM next_session_proposals
+        SELECT id, session, why, day, parts FROM next_session_proposals
         WHERE turn_id = %s AND status = 'pending' ORDER BY day NULLS FIRST, id;
     """, (turn_id,))
     if not rows:
@@ -313,7 +333,8 @@ def _resolve(pid: int, status: str) -> dict:
             day = g["day"] or date.fromisoformat(availability.context(today)["next_training_day"])
             if day < today:
                 raise ProposalError(f"{day} is already past - ask the coach again.")
-            availability.add("planned", day, 1, note=g["note"] or "agreed in chat", session=g["session"])
+            availability.add("planned", day, 1, note=g["note"] or "agreed in chat", session=g["session"],
+                             parts=g.get("parts"))
     conn = get_connection()
     try:
         with conn.cursor() as cur:

@@ -23,9 +23,15 @@ def entry(kind: str, days: list[date], max_minutes: int | None = None, session: 
     return e
 
 
+def pytest_configure(config):
+    config.addinivalue_line("markers", "golden: a recorded real day (core/replay.py) - no made-up inputs")
+
+
 @pytest.fixture(autouse=True)
-def _no_ftp_lookup(monkeypatch, tmp_path):
+def _no_ftp_lookup(monkeypatch, tmp_path, request):
     """Workouts scale % targets to the training FTP from the database - not in tests."""
+    if request.node.get_closest_marker("golden"):
+        return   # a recorded day brings its own data
     from core import workouts
     monkeypatch.setattr(workouts, "_ftp_scale", lambda: 1.0)
     monkeypatch.setattr(workouts, "_weight", lambda: 70.0)
@@ -46,9 +52,11 @@ def _no_ftp_lookup(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
-def today_plan(monkeypatch):
+def today_plan(monkeypatch, request):
     """Today's kept plan (state/plan_today.json) in memory: {date: [kinds]}."""
     store = {}
+    if request.node.get_closest_marker("golden"):
+        return store
     monkeypatch.setattr(schedule, "_load_today_plan", lambda d: store.get(d))
     monkeypatch.setattr(schedule, "_save_today_plan", lambda d, sessions: store.__setitem__(d, list(sessions)))
     return store

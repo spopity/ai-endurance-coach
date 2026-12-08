@@ -110,10 +110,12 @@ def load(today: date | None = None) -> dict:
 
 
 def add(kind: str, start: date, days: int, max_minutes: int | None = None, note: str = "",
-        session: str | None = None) -> dict:
+        session: str | None = None, parts: list[dict] | None = None) -> dict:
     """Saves `days` consecutive dates from `start`. A new entry replaces the same dates of
     older entries (the latest thing the athlete said wins) - a planned one only those of
-    other planned entries. `session` (planned only): what to do that day."""
+    other planned entries. `session` (planned only): what to do that day; `parts` (planned
+    only): [{kind, text}] as the coach structured it (core/schedule.make_parts) - without, the
+    text's reading is stored, so the plan reads the pin the way it was shown at Apply."""
     if kind not in KINDS:
         raise ValueError(f"Unknown kind {kind!r} - one of {', '.join(KINDS)}")
     if not 1 <= days <= MAX_DAYS:
@@ -123,9 +125,14 @@ def add(kind: str, start: date, days: int, max_minutes: int | None = None, note:
     if kind == "planned" and not (session or "").strip():
         raise ValueError("planned needs the session")
     dates = [(start + timedelta(days=i)).isoformat() for i in range(days)]
+    if kind == "planned":
+        from core.schedule import make_parts, SPORT   # lazy: core.schedule imports this module
+        parts = parts or make_parts(session)
+        if not all(isinstance(p, dict) and p.get("kind") in SPORT and (p.get("text") or "").strip() for p in parts):
+            raise ValueError(f"bad session parts {parts!r}")
     entry = {"id": uuid.uuid4().hex[:8], "kind": kind, "dates": dates,
              "max_minutes": int(max_minutes) if kind == "limited" else None,
-             **({"session": session.strip()} if kind == "planned" else {}),
+             **({"session": session.strip(), "parts": parts} if kind == "planned" else {}),
              "note": (note or "").strip(), "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     with _locked():
         data = _read_raw()

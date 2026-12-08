@@ -130,10 +130,20 @@ def facts(today: date) -> dict:
                           "choices": list(periodization.RAMP_CHOICES),
                           "applies_while_ctl_under": periodization.COMEBACK_CTL},
         "guidance_now": guidance(today),
+        "night_data_arrival": _night_arrival(),   # is last night's sleep/HRV in before the morning decision?
         "previous_review": prev and {"date": prev["date"], "proposals": [
             {k: p.get(k) for k in ("action", "params", "title", "status")} for p in prev["proposals"]]},
         "coach_context": ctx,
     }
+
+
+def _night_arrival() -> dict | None:
+    try:
+        from core import night_arrival
+        return night_arrival.summary(14, None)
+    except Exception as e:
+        logger.warning(f"Night arrival summary unavailable: {e}")
+        return None
 
 
 # --- the AI --------------------------------------------------------------------------------------

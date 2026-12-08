@@ -89,7 +89,8 @@ Here is the current environmental, biomechanical, and historical data:
 CHANGE_RULE_CHAT = (
     "When the athlete explicitly asks to update/save/swap it (e.g. after agreeing a different session in this "
     "conversation), call `propose_next_session_change` (the next training day) or `plan_session` (a given date) "
-    "with the agreed session, at full dose; the athlete then approves it with Apply, which pins it to that day so "
+    "with the agreed session, at full dose, and its `kind` (a gym session on the same day goes in `addon`, not in "
+    "the session text); the athlete then approves it with Apply, which pins it to that day so "
     "the plan, the workouts and every channel follow. Never call it unasked - if you suggest a different session, "
     "offer to save it instead - and never change another session than the one the athlete named."
 )
