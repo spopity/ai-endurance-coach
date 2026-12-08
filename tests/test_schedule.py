@@ -339,3 +339,50 @@ def test_pin_kind_first_sport_and_negations():
     assert pin_kind("Upper body gym") == "gym_upper"
     assert pin_kind("Easy run 40 min, no bike") == "run"
     assert pin_kind("Long ride 3 h") == "long_ride"
+
+
+# --- pinned tests and add-ons (2026-12-08: "FTP test ... + Gym - light full body" was planned as a
+# heavy-legs gym day, the FTP test dropped) ---
+
+PIN_20 = ("FTP test (20 min, ~70 min): warm-up 4 steady seated steps of 4 min (150 W, 180 W, 200 W, 220 W), "
+          "3x1 min fast pedalling, 5 min hard, 10 min easy, then 20 min all-out, 10 min cool-down; "
+          "FTP = 95% of 20-min power. Name the activity 'FTP test' + Gym - light full body: 30 min, 2 sets, nothing heavy")
+PIN_RAMP = ("Ride - FTP ramp test (~45 min): warm-up 4 steady seated steps of 4 min, 5 min easy (~100 W), then ramp "
+            "from 100 W +25 W every minute to failure, 10 min cool-down; FTP = 75% of best 1-min power. Name the "
+            "activity 'FTP test'. Later in the day, optional add-on: light full-body strength 30 min, 2 sets, nothing heavy")
+
+
+def test_pin_sessions_test_and_gym_add_on():
+    from core.schedule import pin_kind, pin_sessions
+    (k1, t1), (k2, t2) = pin_sessions(PIN_20)
+    assert (k1, k2) == ("ftp_test", "gym_upper")
+    assert t1.endswith("Name the activity 'FTP test'") and t2 == "Gym - light full body: 30 min, 2 sets, nothing heavy"
+    (k1, t1), (k2, t2) = pin_sessions(PIN_RAMP)
+    assert (k1, k2) == ("ftp_test", "gym_upper") and t1.startswith("Ride - FTP ramp test")
+    assert t2.startswith("Later in the day, optional add-on: light")
+    # a test only mentioned, or negated, is no test
+    assert pin_kind("Long ride: 75-90 min in Zone 2, steady - no FTP test today, the test is on Thursday") == "long_ride"
+    assert pin_kind("CS test on the track") == "run_test"
+    assert pin_sessions("Bike quality: Threshold 3x10 min (~65 min) + Gym heavy legs 40 min 6+ h later") == [
+        ("bike_q", "Bike quality: Threshold 3x10 min (~65 min)"), ("gym_legs", "Gym heavy legs 40 min 6+ h later")]
+
+
+def test_pinned_ftp_test_is_the_weeks_test(week):
+    thu = MONDAY + timedelta(days=3)
+    plan = week(deload=True, phase="Recovery", mix=DELOAD_MIX, last_ftp_test=MONDAY - timedelta(days=40),
+                weeks={LAST_WEEK: ("Build", False, BUILD_MIX)},
+                entries=[entry("planned", [thu], session=PIN_RAMP)])
+    d = plan["days"][day_index(plan, thu)]
+    test, gym = d["sessions"]
+    assert (test["kind"], test["title"], test["pinned"]) == ("ftp_test", "FTP ramp test", True)
+    assert (gym["kind"], gym["title"], gym["pinned"], gym["hard"]) == ("gym_upper", "Gym - light full body", True, False)
+    assert first_week(plan).count("ftp_test") == 1, "no second FTP test from the test calendar"
+    assert first_week(plan).count("gym_upper") + first_week(plan).count("gym_legs") <= 2
+    assert "FTP test" not in [x["session"] for x in plan["dropped"]]
+
+
+def test_amber_doesnt_trim_a_pinned_test(week):
+    plan = week(entries=[entry("planned", [MONDAY], session=PIN_20)], readiness={"level": "amber"})
+    s = plan["days"][0]["sessions"][0]
+    assert s["kind"] == "ftp_test" and "3x1 min" in s["detail"] and s["adjust"] is None
+    assert s["note"].startswith("amber readiness: a test needs fresh legs")

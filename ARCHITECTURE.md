@@ -489,7 +489,19 @@ every sync.
 - **What's still to do:** planned minus done. A skipped session is still to do and moves
   to another day. A hard session cut short counts when it reached the quality threshold;
   otherwise it stays to do.
-- **Layout:** pinned sessions take their day. Then the key sessions (bike quality, run
+- **Layout:** pinned sessions take their day. `schedule.pin_sessions` reads the pin's text:
+  - the first sport named decides, and a negated one doesn't count ("... No gym.");
+  - a named test is the test: "FTP test", "ramp test", "20 min test" are `ftp_test`, "CS test"
+    is `run_test` ("no FTP test today" names none);
+  - a gym add-on after the main session ("... + Gym - light full body", "Later in the day,
+    optional add-on: light strength") is a second pinned session with its own part of the text;
+    "light / nothing heavy" makes it a light gym session, not heavy legs;
+  - a pinned test is that week's test (the test calendar adds none) and isn't trimmed on an
+    amber morning (a note says it needs fresh legs); the coach's `plan_session` tool answers
+    with how the plan reads the text.
+
+  2026-12-08: "FTP test ... + Gym - light full body" was planned as a heavy-legs gym day and the
+  test was dropped. Then the key sessions (bike quality, run
   quality, long ride, long run; a second bike quality ranks below one quality session per
   sport) are placed by trying every assignment:
   - hard sessions never on consecutive days, nor the day after yesterday's hard one;
@@ -612,6 +624,10 @@ text, and goes onto the Intervals.icu calendar **only when the athlete taps Push
   description (sweet spot 3x12/3x15, threshold 3x10, VO2max 5x3/5x4, tempo 2x15, sprints,
   tempo/threshold runs, hill repeats). Gym becomes a `WeightTraining` event with the
   prescription as text.
+- **Pinned tests** are built by code, not converted: the 20-min FTP test, the ramp test
+  (when the pin says "ramp": LT1 steps, 5 min easy, then 1-min steps in watts from the pin's
+  "ramp from 120 W +20 W" up to 160% FTP - the athlete stops when they can't hold one) and
+  the CS test.
 - **Pinned sessions** (the athlete's own words) are converted to steps by Gemini
   (temperature 0), keeping exactly what was written. Watts become % FTP, and bpm becomes the HR zone
   that contains it, because Intervals doesn't read absolute bpm. Code checks the result:
@@ -1001,7 +1017,7 @@ still fits; the athlete approves each change.
 | `.env.example` | The names of every environment variable (DB URLs, Intervals.icu, Garmin, Gemini, Ollama, Withings, Strava, Telegram, optional settings) with no values | The template for the real `.env`; documents what must be configured |
 | `.gitignore` | Excludes secrets, tokens, `logs/`, `state/`, `venv/`, `web/node_modules`, `web/dist` | Keeps credentials and runtime data out of GitHub |
 | `ARCHITECTURE.md` | This document | The map of the system |
-| `tests/` | pytest suite (257 tests): the 7-day plan (spacing, adapting, two sessions on one day, readiness, availability, tests, long-run growth, compliance), readiness/target/injury rules, the morning wait for last night's data, today's locked plan (decided once, changed only by worse readiness or availability, the message version) and the readiness trim written into the plan's text, the midday log, the twice-weekly resting HR, the weekly review (menu, validation, apply once, expiry), the dated comeback ramp, the plan-relative form lines and strain-gated monotony, workout text, queued pushes after the morning check and the pinned-session checker, the gym log, progression levels, the progress check, durability, the aerobic Build gate and the FTP rule, workout fueling, impact load, the Strava facts line, the illness early warning and the check-in, the Telegram outbox (notifications and replies in the coach's context), dashboard chat jobs (an answer survives a dropped connection), the test calendar and the thresholds (DFA-alpha1, LT1, Zone 2, critical speed), daily carbs, the low-energy check, the weight (last weigh-in, each sent once), goals, the adjustment review and the device check, the last 7 days (planned vs done, grades). Everything the code would read is patched in - no database, files or APIs | Changing one rule can't quietly break another; run before every commit |
+| `tests/` | pytest suite (262 tests): the 7-day plan (spacing, adapting, two sessions on one day, readiness, availability, tests, long-run growth, compliance), readiness/target/injury rules, the morning wait for last night's data, today's locked plan (decided once, changed only by worse readiness or availability, the message version) and the readiness trim written into the plan's text, the midday log, the twice-weekly resting HR, the weekly review (menu, validation, apply once, expiry), the dated comeback ramp, the plan-relative form lines and strain-gated monotony, workout text, queued pushes after the morning check and the pinned-session checker and pinned tests / gym add-ons, the gym log, progression levels, the progress check, durability, the aerobic Build gate and the FTP rule, workout fueling, impact load, the Strava facts line, the illness early warning and the check-in, the Telegram outbox (notifications and replies in the coach's context), dashboard chat jobs (an answer survives a dropped connection), the test calendar and the thresholds (DFA-alpha1, LT1, Zone 2, critical speed), daily carbs, the low-energy check, the weight (last weigh-in, each sent once), goals, the adjustment review and the device check, the last 7 days (planned vs done, grades). Everything the code would read is patched in - no database, files or APIs | Changing one rule can't quietly break another; run before every commit |
 | `requirements-dev.txt` | pytest | Test runner only |
 | `requirements.txt` | Pinned Python dependencies (FastAPI, LangGraph/LangChain, Ollama + Gemini bindings, psycopg2, python-telegram-bot…) | Makes the `venv` reproducible |
 | `app.py` | The FastAPI app: serves the React dashboard and PWA files, the `/classic` chat page, `/chat` SSE streaming and `/sync-data`; includes the `/api` router and the login (`core/web_auth.py`) | The main web process and the target of the 30-min sync cron |

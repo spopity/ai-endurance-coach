@@ -177,9 +177,54 @@ def _z2_hi() -> int:
         return 72
 
 
+TEST_KINDS = ("ftp_test", "run_test")
+RAMP_FROM_RE = re.compile(r"ramp from (\d+) ?W\b", re.IGNORECASE)
+RAMP_STEP_RE = re.compile(r"\+ ?(\d+) ?W\b", re.IGNORECASE)
+RAMP_START, RAMP_STEP = 0.45, 0.075   # % of FTP without watts in the text (~120 W +20 W at ~270 W)
+RAMP_TOP = 1.6                        # steps up to 160% FTP: past where a ramp test ends (~133%)
+
+
+def _training_ftp() -> float | None:
+    from core.overview import cached
+
+    def compute():
+        from core.schedule import _targets
+        return _targets().get("ftp")
+    try:
+        return cached("workout_training_ftp", 300, compute)
+    except Exception as e:
+        logger.warning(f"Training FTP unavailable for the ramp test: {e}")
+        return None
+
+
+def _ramp_test(detail: str) -> list:
+    """The FTP ramp test: the LT1 steps, 5 min easy, then 1-min steps up until the athlete can't
+    hold the step; FTP = 75% of the best 1-min power. The steps are in watts ("ramp from 120 W
+    +20 W" in the pin, else ~45% FTP +7.5%): even steps, which % of FTP rounded twice (training
+    FTP, then Intervals.icu's set FTP) would not be."""
+    ftp = _training_ftp()
+    m_from, m_step = RAMP_FROM_RE.search(detail or ""), RAMP_STEP_RE.search(detail or "")
+    lt1 = ("Aerobic steps", 1, [(240, "55% 90rpm", "Steady, seated - LT1 steps"), (240, "65% 90rpm", "Steady"),
+                                (240, "72% 90rpm", "Steady"), (240, "80% 90rpm", "Steady")])
+    cue = "1-min steps: hold each one - stop when you can't (end the ramp there)"
+    if ftp:
+        start = int(m_from.group(1)) if m_from else round(ftp * RAMP_START / 10) * 10
+        step = int(m_step.group(1)) if m_step else round(ftp * RAMP_STEP / 5) * 5
+        watts = list(range(start, round(ftp * RAMP_TOP) + 1, step))
+        return [lt1, ("Easy", 1, [(300, f"{start}w", "Easy")]),
+                ("Ramp", 1, [(60, f"{w}w", cue if i == 0 else "") for i, w in enumerate(watts)]),
+                ("Cooldown", 1, [(600, "50%", "")])]
+    pcts = [RAMP_START + i * RAMP_STEP for i in range(round((RAMP_TOP - RAMP_START) / RAMP_STEP) + 1)]
+    return [lt1, ("Easy", 1, [(300, f"{round(RAMP_START * 100)}%", "Easy")]),
+            ("Ramp", 1, [(60, f"{round(x * 100)}%", cue if i == 0 else "") for i, x in enumerate(pcts)]),
+            ("Cooldown", 1, [(600, "50%", "")])]
+
+
 def _ride_blocks(s: dict, wk: str, deload: bool, amber: bool, max_min: int | None) -> tuple[str, list]:
     k, detail = s["kind"], s["detail"]
     z2 = _z2_hi()
+    if k == "ftp_test" and re.search(r"\bramp\b", detail or "", re.I):
+        return "FTP ramp test", _ramp_test(detail)
     if k == "ftp_test":
         return ("FTP test 20 min", [
             ("Aerobic steps", 1, [(240, "55% 90rpm", "Steady, seated - LT1 steps"), (240, "65% 90rpm", "Steady"),
@@ -468,14 +513,18 @@ def build_workout(s: dict, day: dict, week: dict, readiness: str | None = None) 
     # fewer, or an easy session ~20% shorter - built as written, plus the warm-up test.
     amber = s.get("adjust") == "amber" and sport != "gym"
     notes = [s["note"]] if s.get("note") else []
-    conv = pinned_steps(s["detail"], sport) if s["pinned"] and sport != "gym" else None
+    # A pinned test is built as the test (its protocol is fixed), not converted from the text.
+    conv = pinned_steps(s["detail"], sport) if s["pinned"] and sport != "gym" and k not in TEST_KINDS else None
     if conv:
         text, name, minutes, structured = conv["workout"], conv["name"], conv["minutes"], True
-    elif s["pinned"]:
+    elif s["pinned"] and k not in TEST_KINDS and sport != "gym":
         text, name, minutes, structured = s["detail"], s["detail"][:60], None, False
     elif sport == "gym":
         text, name, structured = s["detail"], s["title"], False
         minutes = 30 if deload and k == "gym_legs" else GYM_MINUTES.get(k, 30)
+        m = re.search(r"(\d+)(?:-(\d+))? min", s["detail"] or "") if s["pinned"] else None
+        if m:   # a pinned gym session: its own minutes ("light full body 30 min")
+            minutes = int(m.group(2) or m.group(1))
     else:
         build = _ride_blocks if sport == "ride" else _run_blocks
         name, blocks = build(s, wk, deload, False, max_min)

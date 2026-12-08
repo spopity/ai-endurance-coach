@@ -67,6 +67,7 @@ KEY_WEIGHT = {"ftp_test": 105, "bike_q": 100, "run_test": 95, "run_q": 90, "long
 # only the day-level rules: never within 2 weeks of an illness (a test at the dip would set every
 # target too low), never on a first day that isn't green, the CS test not while running is limited.
 TESTS = {"ftp_test", "run_test"}
+RAMP_RE = re.compile(r"\bramp\b", re.IGNORECASE)   # a pinned FTP test as a ramp test (core/workouts.py)
 TEST_AFTER_ILLNESS_DAYS = 14
 RUN_TEST_NAME = re.compile(r"\brun(ning)? test\b|\b5 ?k(m)?\b.*\b(tt|time trial)\b|\blthr test\b"
                            r"|\b30 ?min(ute)?s? (run )?test\b|\bcs test\b|\bcritical speed\b", re.IGNORECASE)
@@ -203,21 +204,67 @@ PIN_LONG = re.compile(r"\blong\b", re.IGNORECASE)
 
 
 PIN_NOT = re.compile(r"\b(?:no|not|without|skip|instead of)\s+(?:the\s+|a\s+)?\w+")
+# A test named in a pin is the test, not just a ride or a run ("FTP test (20 min) ...", "Ride - FTP
+# ramp test ..."); "no FTP test today, the test is on Thursday" names none (the negation is blanked).
+PIN_TESTS = [
+    (r"\bftp\b[^.;:+]{0,20}\btest\b|\bramp test\b|\b20[ -]?min(?:ute)?s? (?:ftp )?test\b", "ftp_test", "ride"),
+    (r"\bcs test\b|\bcritical speed test\b|\brun(?:ning)? test\b", "run_test", "run"),
+]
+# Where an add-on starts ("... + Gym - light full body", "... Later in the day, optional add-on: light
+# strength"): the last of these before the add-on's gym word.
+PIN_SPLIT = re.compile(r"\s\+\s|;|\.\s|\bthen\b|\blater\b|\bplus\b|\balso\b|\band\b")
+PIN_LIGHT = re.compile(r"\blight\b|nothing heavy|\beasy\b", re.IGNORECASE)
+PIN_UPPER = re.compile(r"\bupper\b|\bpush\b|\bpull\b|\barms?\b|\bchest\b|\bback\b", re.IGNORECASE)
+PIN_CORE = re.compile(r"\bcore\b|mobility|stretch", re.IGNORECASE)
+
+
+def _gym_kind(text: str) -> str:
+    """Heavy legs only when the text names legs and doesn't call it light ("Light full body 30 min,
+    nothing heavy" is no leg day: not a hard session for the spacing)."""
+    if LEG_WORDS.search(text) and not PIN_LIGHT.search(text):
+        return "gym_legs"
+    if PIN_CORE.search(text) and not PIN_UPPER.search(text) and not LEG_WORDS.search(text):
+        return "gym_core"
+    return "gym_upper"
+
+
+def pin_sessions(text: str) -> list[tuple[str, str]]:
+    """[(kind, text)] of a pinned session: the main session, and the gym add-on when the text
+    has one ("FTP test ... + Gym - light full body" is the test and a light gym session, each with
+    its own part of the text). The first sport named decides ("Bike quality, then gym" is a ride);
+    a negated one doesn't count ("... No gym."); a named test is the test (2026-12-08: "FTP test
+    ... + Gym" was planned as a heavy-legs gym day and the FTP test was dropped)."""
+    # Negations blanked with spaces, so positions in `t` are positions in `text`.
+    t = PIN_NOT.sub(lambda m: " " * len(m.group()), text.lower())
+    hits = [(m.start(), sport) for pattern, sport in PIN_RULES if (m := re.search(pattern, t))]
+    hits += [(m.start(), sport) for pattern, _, sport in PIN_TESTS if (m := re.search(pattern, t))]
+    sport = min(hits, key=lambda h: h[0])[1] if hits else "ride"
+    if sport is None:
+        return [(_gym_kind(t), text)]
+    main, main_t, extra = text, t, []
+    gym = re.search(PIN_RULES[0][0], t)
+    if gym:
+        start = min(h[0] for h in hits if h[1] is not None)
+        cuts = [m for m in PIN_SPLIT.finditer(t, start, gym.start())]
+        cut = cuts[-1].start() if cuts else gym.start()
+        main, main_t = text[:cut].strip(" .;,+-"), t[:cut]
+        addon = text[cut:].strip(" .;,+-")
+        extra = [(_gym_kind(addon), addon[:1].upper() + addon[1:])]
+    test = next((k for pattern, k, s in PIN_TESTS if s == sport and re.search(pattern, main_t)), None)
+    if test:
+        kind = test
+    elif PIN_HARD.search(main_t):
+        kind = "run_q" if sport == "run" else "bike_q"
+    elif PIN_LONG.search(main_t):
+        kind = "long_run" if sport == "run" else "long_ride"
+    else:
+        kind = sport
+    return [(kind, main)] + extra
 
 
 def pin_kind(text: str) -> str:
-    """The session kind of a pinned text. The first sport named decides ("Bike quality, then
-    gym" is a ride); a negated one doesn't count ("... No gym.")."""
-    t = PIN_NOT.sub(" ", text.lower())
-    hits = [(m.start(), k) for pattern, k in PIN_RULES if (m := re.search(pattern, t))]
-    sport = min(hits, key=lambda h: h[0])[1] if hits else "ride"
-    if sport is None:
-        return "gym_legs" if LEG_WORDS.search(t) else "gym_upper"
-    if PIN_HARD.search(t):
-        return "run_q" if sport == "run" else "bike_q"
-    if PIN_LONG.search(t):
-        return "long_run" if sport == "run" else "long_ride"
-    return sport
+    """The kind of a pinned text's main session (pin_sessions)."""
+    return pin_sessions(text)[0][0]
 
 
 def _days(start: date, avail: dict, n: int = DAYS) -> list[dict]:
@@ -245,6 +292,9 @@ AMBER_HARD_NOTE = "amber readiness: one rep fewer ({change}), start with the war
 AMBER_HARD_NOTE_KEPT = "amber readiness: start with the warm-up test (already the shortest main set)"
 AMBER_EASY_NOTE = "amber readiness: ~20% shorter, start with the warm-up test"
 AMBER_GYM_NOTE = "amber readiness: same lifts, ~20% lighter weights"
+AMBER_TEST_NOTE = ("amber readiness: a test needs fresh legs - go only if the warm-up steps feel normal; "
+                   "if not, ride easy and ask the coach to move the test")
+RED_TEST_NOTE = "red readiness: no test today - ride easy or rest, and ask the coach to move the test"
 
 
 def _min_reps(text: str) -> int:
@@ -878,8 +928,9 @@ def build(today: date | None = None, readiness: dict | None = None, use_lock: bo
     # Pinned sessions take their day first (and a pinned hard one counts for the spacing).
     for day in days:
         if day["pin"] and not day["off"] and not day.get("frozen"):
-            day["sessions"].append(pin_kind(day["pin"]))
-            if day["sessions"][-1] in HARD:
+            day["pinned"] = dict(pin_sessions(day["pin"]))   # {kind: its part of the text}
+            day["sessions"] += list(day["pinned"])
+            if any(k in HARD for k in day["pinned"]):
                 hard_before.add(day["date"])
 
     t = _targets()
@@ -890,7 +941,9 @@ def build(today: date | None = None, readiness: dict | None = None, use_lock: bo
         info, todo = _todo(monday, done)
         for day in seg:  # a pinned session counts towards the week
             for k in day["sessions"]:
-                alt = {"bike_q": ["bike_q", "ride", "long_ride"], "run_q": ["run_q", "run", "long_run"]}.get(k, [k])
+                alt = {"bike_q": ["bike_q", "ride", "long_ride"], "run_q": ["run_q", "run", "long_run"],
+                       "ftp_test": ["ftp_test", "bike_q", "ride", "long_ride"],
+                       "run_test": ["run_test", "run_q", "run", "long_run"]}.get(k, [k])
                 hit = next((x for x in alt if x in todo), None) or next(
                     (x for x in todo if SPORT[x] == SPORT[k]), None)
                 if hit:
@@ -901,7 +954,10 @@ def build(today: date | None = None, readiness: dict | None = None, use_lock: bo
         late = frozenset()
         planned_tests = testing.week_tests(monday, _week_meta, {"ftp_test": t.get("last_ftp_test"),
                                                                 "run_test": t.get("last_run_test")}, today)
+        pinned_tests = {k for d in seg for k in d.get("pinned", {}) if k in TESTS}
         for test, reason in planned_tests[:1]:   # one test a week (the calendar already spaces them)
+            if pinned_tests:                     # the athlete pinned one: that is the week's test
+                break
             if _test_ok(test, max(monday, today), run_limit, avail, days) and _add_test(test, todo):
                 info["_test"] = (test, reason)
                 if reason == "end_of_recovery":
@@ -930,7 +986,7 @@ def build(today: date | None = None, readiness: dict | None = None, use_lock: bo
         info = next(w for w in weeks if w["monday"] == monday)
         sessions = []
         for k in sorted(day["sessions"], key=lambda k: SPORT[k] == "gym"):
-            pinned = bool(day["pin"]) and k == pin_kind(day["pin"])
+            pinned = k in day.get("pinned", {})
             if k == "bike_q" and not pinned:
                 info["_vo2_next"] = info.get("vo2_left", 0) > 0
                 info["vo2_left"] = max(0, info.get("vo2_left", 0) - 1)
@@ -943,11 +999,13 @@ def build(today: date | None = None, readiness: dict | None = None, use_lock: bo
                                  "hard": k in HARD, "key": k in KEY_WEIGHT, "pinned": bool(x.get("pinned")),
                                  "note": x.get("note"), "adjust": x.get("adjust")})
                 continue
-            detail = day["pin"] if pinned else describe(k, info, t, day, first_ride, first_run, run_limit,
+            detail = day["pinned"][k] if pinned else describe(k, info, t, day, first_ride, first_run, run_limit,
                                                         easy_only=day is first and (level != "green"
                                                                                     or stage in EASY_RETURN))
             note = adjust = None
-            if day is first and level == "amber" and SPORT[k] != "gym":
+            if day is first and level in ("amber", "red") and pinned and k in TESTS:
+                note = AMBER_TEST_NOTE if level == "amber" else RED_TEST_NOTE   # a test isn't trimmed
+            elif day is first and level == "amber" and SPORT[k] != "gym":
                 if k in HARD:            # pinned too: the trim goes into the text the workout is built from
                     detail, change = amber_text(detail)
                     note = AMBER_HARD_NOTE.format(change=change) if change else AMBER_HARD_NOTE_KEPT
@@ -968,6 +1026,10 @@ def build(today: date | None = None, readiness: dict | None = None, use_lock: bo
             if day is first and return_note and SPORT[k] != "gym" and not note:
                 note = return_note
             title = "Gym - light full body" if k == "gym_legs" and info.get("deload") else TITLES[k]
+            if pinned and SPORT[k] == "gym" and PIN_LIGHT.search(detail):
+                title = "Gym - light full body" if LEG_WORDS.search(detail) else "Gym - light"
+            if k == "ftp_test" and pinned and RAMP_RE.search(detail):
+                title = "FTP ramp test"
             sessions.append({"kind": k, "sport": SPORT[k], "title": title, "detail": detail,
                              "hard": k in HARD, "key": k in KEY_WEIGHT, "pinned": pinned, "note": note,
                              "adjust": adjust})

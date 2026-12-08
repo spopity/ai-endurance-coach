@@ -427,3 +427,24 @@ def test_night_data_accepts_the_resting_hr_the_bot_set(monkeypatch, tmp_path):
     assert not R.night_data(date(2026, 11, 26))["ready"]          # 50 vs 54, not ours: could be a placeholder
     json.dump({"value": 50}, open(H.STATE_FILE, "w"))
     assert R.night_data(date(2026, 11, 26))["ready"]              # our steady value: nothing to wait for
+
+
+def test_pinned_ramp_test_is_built_as_the_test(monkeypatch):
+    """Not converted from the text (an open-ended ramp): the steps in watts, from the pin."""
+    monkeypatch.setattr(W, "_training_ftp", lambda: 200.0)
+    monkeypatch.setattr(W, "pinned_steps", lambda *a: pytest.fail("a pinned test is not converted"))
+    detail = "Ride - FTP ramp test (~45 min): 5 min easy (~100 W), then ramp from 100 W +25 W every minute to failure"
+    w = W.build_workout(session("ftp_test", detail, pinned=True), DAY, WEEK)
+    assert w["structured"] and w["name"] == "FTP ramp test (AI coach)"
+    ramp = re.findall(r"- (?:.* )?1m (\d+)w", w["description"])
+    assert ramp[:3] == ["100", "125", "150"] and int(ramp[-1]) <= 320 < int(ramp[-1]) + 25
+    monkeypatch.setattr(W, "_training_ftp", lambda: None)   # no FTP: % steps
+    assert "1m 45%" in W.build_workout(session("ftp_test", detail, pinned=True), DAY, WEEK)["description"]
+    twenty = W.build_workout(session("ftp_test", "FTP test (20 min, ~70 min)", pinned=True), DAY, WEEK)
+    assert twenty["name"] == "FTP test 20 min (AI coach)"
+
+
+def test_pinned_gym_add_on_keeps_its_minutes():
+    w = W.build_workout(session("gym_upper", "Gym - light full body: 30 min, 2 sets", "gym", hard=False, pinned=True)
+                        | {"title": "Gym - light full body"}, DAY, WEEK)
+    assert w["name"] == "Gym - light full body" and w["moving_time_sec"] == 30 * 60

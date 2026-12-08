@@ -397,7 +397,10 @@ def build_availability_tools(turn_id: str | None = None) -> list[StructuredTool]
             p = propose(turn_id, session, note, day=d, note=note)
         except ProposalError as err:
             return f"Not saved: {err}"
-        return (f"Proposal #{p['id']} for {day} saved as PENDING: {session}. Nothing has changed yet - the athlete "
+        from core.schedule import TITLES, pin_sessions
+        read_as = " + ".join(TITLES[k] for k, _ in pin_sessions(session))
+        return (f"Proposal #{p['id']} for {day} saved as PENDING: {session}. The plan reads it as: {read_as} - if "
+                "that isn't what you meant, rewrite the session text. Nothing has changed yet - the athlete "
                 "sees Apply / Discard under your reply (all days of this conversation together); Apply pins it to "
                 "that day, and readiness is applied on the day itself. Tell them that in one short line, with the "
                 "date(s); don't claim it's already planned.")
