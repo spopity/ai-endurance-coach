@@ -1163,6 +1163,27 @@ held in `state/notify_held.jsonl`. After 07:00 it goes out as one "🌙 Overnigh
 Telegram bot every 10 minutes (`job_flush_held`) or before the day's next notification. The bot's
 own session questions already keep the same hours.
 
+### 4.22 Indoor app FTP and duplicate recordings (`core/indoor.py`, after every sync)
+
+Added on 2026-12-08, before a possible switch to MyWhoosh in February 2027:
+
+- **Indoor app FTP:** MyWhoosh and TrainingPeaks Virtual scale a workout's % targets by their own FTP,
+  while the coach writes them against the FTP set in Intervals.icu (rescaled when training on eFTP).
+  So the app's FTP must equal the Intervals.icu set FTP, never eFTP. When the set FTP changes,
+  `ftp_watch()` sends one Telegram with the number to enter. State: `state/indoor_ftp.json`; the first
+  run only records the value.
+- **Duplicate recordings:** two rides (or two runs) overlapping by at least 60% of the shorter one
+  are one session recorded twice, for example the app's upload and the Edge.
+  - **What counts:** the better recording is kept: power and heart rate first, then a head unit or
+    watch over an app (for the strap's beat-to-beat data), then the longer one. The other gets
+    `superseded_by`, so every coach query counts it once.
+  - **Telegram:** asks once per pair, in the daytime (`job_duplicates`): delete the copy on
+    Intervals.icu (its own fitness numbers count both until then), or keep both, which un-marks it
+    and is never asked again. State: `state/duplicates.json`.
+- **Gear:** the same applies to Strava gear. A ride uploaded twice has its copy (without gear, or
+  shorter) flagged `gear_activities.duplicate`, and its km don't count for the chain or tyres
+  (migration 022).
+
 ### 4.16 Device check (`core/devices.py`, in `scripts/check_health.py`)
 
 - **The watch:**
@@ -1183,7 +1204,7 @@ own session questions already keep the same hours.
 | `.env.example` | The names of every environment variable (DB URLs, Intervals.icu, Garmin, Gemini, Ollama, Withings, Strava, Telegram, optional settings) with no values | The template for the real `.env`; documents what must be configured |
 | `.gitignore` | Excludes secrets, tokens, `logs/`, `state/`, `venv/`, `web/node_modules`, `web/dist` | Keeps credentials and runtime data out of GitHub |
 | `ARCHITECTURE.md` | This document | The map of the system |
-| `tests/` | pytest suite (329 tests): the 7-day plan (spacing, adapting, two sessions on one day, readiness, availability, tests, long-run growth, compliance), readiness/target/injury rules, the morning wait for last night's data, today's locked plan (decided once, changed only by worse readiness or availability, the message version) and the readiness trim written into the plan's text, the midday log, the twice-weekly resting HR, the weekly review (menu, validation, apply once, expiry), the dated comeback ramp, the plan-relative form lines and strain-gated monotony, workout text, queued pushes after the morning check and the pinned-session checker and pinned tests / gym add-ons, the gym log, progression levels, the progress check, durability, the aerobic Build gate and the FTP rule, workout fueling, impact load, the Strava facts line, the illness early warning and the check-in, the Telegram outbox (notifications and replies in the coach's context), dashboard chat jobs (an answer survives a dropped connection), the test calendar and the thresholds (DFA-alpha1, LT1, Zone 2, critical speed), daily carbs, the low-energy check, the weight (last weigh-in, each sent once), goals, the adjustment review and the device check, the last 7 days (planned vs done, grades). structured pins, the self-check rules, replay keys, the night-arrival log, the goal-gap lever, training weather (verdicts, kit, the weekend move), the evening lock and push, gear levels and alerts; and the recorded real days in `state/golden/` replayed through the self-check (`test_golden_days.py`, skipped without recordings). Everything else the code would read is patched in - no database, files or APIs | Changing one rule can't quietly break another; run before every commit |
+| `tests/` | pytest suite (336 tests): the 7-day plan (spacing, adapting, two sessions on one day, readiness, availability, tests, long-run growth, compliance), readiness/target/injury rules, the morning wait for last night's data, today's locked plan (decided once, changed only by worse readiness or availability, the message version) and the readiness trim written into the plan's text, the midday log, the twice-weekly resting HR, the weekly review (menu, validation, apply once, expiry), the dated comeback ramp, the plan-relative form lines and strain-gated monotony, workout text, queued pushes after the morning check and the pinned-session checker and pinned tests / gym add-ons, the gym log, progression levels, the progress check, durability, the aerobic Build gate and the FTP rule, workout fueling, impact load, the Strava facts line, the illness early warning and the check-in, the Telegram outbox (notifications and replies in the coach's context), dashboard chat jobs (an answer survives a dropped connection), the test calendar and the thresholds (DFA-alpha1, LT1, Zone 2, critical speed), daily carbs, the low-energy check, the weight (last weigh-in, each sent once), goals, the adjustment review and the device check, the last 7 days (planned vs done, grades). structured pins, the self-check rules, replay keys, the night-arrival log, the goal-gap lever, training weather (verdicts, kit, the weekend move), the evening lock and push, gear levels and alerts, the indoor app FTP reminder and duplicate recordings; and the recorded real days in `state/golden/` replayed through the self-check (`test_golden_days.py`, skipped without recordings). Everything else the code would read is patched in - no database, files or APIs | Changing one rule can't quietly break another; run before every commit |
 | `requirements-dev.txt` | pytest | Test runner only |
 | `requirements.txt` | Pinned Python dependencies (FastAPI, LangGraph/LangChain, Ollama + Gemini bindings, psycopg2, python-telegram-bot…) | Makes the `venv` reproducible |
 | `app.py` | The FastAPI app: serves the React dashboard and PWA files, the `/classic` chat page, `/chat` SSE streaming and `/sync-data`; includes the `/api` router and the login (`core/web_auth.py`) | The main web process and the target of the 30-min sync cron |
@@ -1255,6 +1276,7 @@ own session questions already keep the same hours.
 | `briefing.py` | The morning message: computed facts (readiness, HRV, load vs plan, warnings, race countdown) plus "Today": the locked plan as workouts, with the coach's why | The one daily Telegram message |
 | `today.py` | The day's plan, locked the evening before (`decide_evening`) or at the morning check (`state/today/<date>.json`); the morning and `check()` only make it easier: red / availability at once, amber as a Shorten / Keep proposal (§4.5b, §4.5c) | Every channel shows the same session all day, and Intervals.icu has it the evening before |
 | `gear.py` | Gear from Strava: shoes by Strava's total, chain and tyres by distance since their last record (tyres outdoors only), alerts once per level (§4.21) | Shoes and drivetrain replaced on time |
+| `indoor.py` | After each sync: a reminder to set the indoor app's FTP when the Intervals.icu FTP changes, and one session recorded twice counted once, with a Telegram to delete the copy (§4.22) | MyWhoosh / TPV targets right, load not counted double |
 | `evening.py` | 21:05: tomorrow locked and its workouts pushed to Intervals.icu, held back on a self-check problem; one Telegram line (§4.5c) | The session is on Intervals.icu without opening Telegram |
 | `selfcheck.py` | The self-check: today = lock, next session = plan, pins on their day and read right, no day-off training, no back-to-back hard days, no dropped test, workouts build, texts render, tomorrow's layout; read-only (§4.18) | Finds the disagreements the athlete used to report |
 | `replay.py` | Records a real day (every database answer + state files) and replays it offline at its own moment (§4.18) | Bugs are tested on the real day they happened |

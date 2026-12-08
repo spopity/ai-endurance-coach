@@ -73,13 +73,18 @@ def sync(full: bool = False, today: date | None = None) -> dict:
     after = datetime.now(timezone.utc) - timedelta(days=days) if days else None
     acts = strava.fetch_activities(token, after=after)
     rows = [(int(a["id"]), a.get("gear_id"), a["start_date"], a.get("sport_type") or a.get("type"),
-             _indoor(a), float(a.get("distance") or 0)) for a in acts]
+             _indoor(a), float(a.get("distance") or 0), a.get("elapsed_time")) for a in acts]
     if rows:
-        _execute("""INSERT INTO gear_activities (strava_id, gear_id, start_time, sport_type, trainer, distance_m)
-                    VALUES (%s, %s, %s, %s, %s, %s)
+        _execute("""INSERT INTO gear_activities (strava_id, gear_id, start_time, sport_type, trainer, distance_m, elapsed_s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
                     ON CONFLICT (strava_id) DO UPDATE SET gear_id = EXCLUDED.gear_id, start_time = EXCLUDED.start_time,
-                        sport_type = EXCLUDED.sport_type, trainer = EXCLUDED.trainer, distance_m = EXCLUDED.distance_m;""",
+                        sport_type = EXCLUDED.sport_type, trainer = EXCLUDED.trainer, distance_m = EXCLUDED.distance_m,
+                        elapsed_s = EXCLUDED.elapsed_s;""",
                  many=rows)
+        _flag_duplicates([{"id": int(a["id"]), "type": a.get("sport_type") or a.get("type"),
+                           "start_time": datetime.fromisoformat(a["start_date"].replace("Z", "+00:00")),
+                           "elapsed_time_sec": a.get("elapsed_time"), "gear_id": a.get("gear_id"),
+                           "distance": float(a.get("distance") or 0)} for a in acts])
     # Strava's activity list leaves out deleted activities: within the window, drop what is gone.
     if after and rows:
         _execute("DELETE FROM gear_activities WHERE start_time >= %s AND strava_id <> ALL(%s);",
@@ -105,6 +110,18 @@ def sync(full: bool = False, today: date | None = None) -> dict:
         names.append(g.get("name") or gid)
     logger.info(f"Gear synced: {len(rows)} Strava activities, gear {names}.")
     return {"activities": len(rows), "gear": names}
+
+
+def _flag_duplicates(acts: list[dict]):
+    """The same ride uploaded twice (e.g. MyWhoosh and the Edge): the copy - without gear, or the
+    shorter one - is flagged `duplicate` and its km don't count (core/indoor.overlapping)."""
+    from core.indoor import overlapping
+    pairs = overlapping(acts, score=lambda a: (a.get("gear_id") is not None, a.get("distance") or 0, -a["id"]))
+    ids = [a["id"] for a in acts]
+    _execute("UPDATE gear_activities SET duplicate = false WHERE strava_id = ANY(%s);", (ids,))
+    if pairs:
+        _execute("UPDATE gear_activities SET duplicate = true WHERE strava_id = ANY(%s);", ([d["id"] for _, d in pairs],))
+        logger.info(f"Gear: {len(pairs)} duplicate Strava upload(s) not counted.")
 
 
 # --- what needs doing ---
@@ -164,6 +181,7 @@ def _tz():
 
 def _since(ids: list[str], start: datetime, outdoor_only: bool) -> float:
     rows = _rows("SELECT COALESCE(SUM(distance_m), 0) AS m FROM gear_activities WHERE gear_id = ANY(%s) AND start_time >= %s"
+                 " AND NOT duplicate"
                  + (" AND NOT trainer" if outdoor_only else "") + ";", (ids, start))
     return float(rows[0]["m"]) if rows else 0.0
 

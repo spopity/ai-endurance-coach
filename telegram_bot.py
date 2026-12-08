@@ -673,6 +673,43 @@ async def send_proposal(bot, chat_data: dict) -> bool:
     return True
 
 
+async def job_duplicates(context: ContextTypes.DEFAULT_TYPE):
+    """A session recorded twice (core/indoor.py): asked once, in the daytime - delete the copy on
+    Intervals.icu, or keep both."""
+    from core import indoor
+    from core.notify import quiet
+    if quiet():
+        return
+    try:
+        for e in await asyncio.to_thread(indoor.unsent):
+            markup = InlineKeyboardMarkup([
+                [InlineKeyboardButton("🗑 Delete the copy in Intervals.icu", callback_data=f"dup:delete:{e['drop']}")],
+                [InlineKeyboardButton("↩️ Keep both (not a duplicate)", callback_data=f"dup:keep:{e['drop']}")]])
+            await context.bot.send_message(context.job.chat_id, indoor.message(e), reply_markup=markup)
+            await asyncio.to_thread(indoor.mark_sent, e["drop"])
+    except Exception:
+        logger.error("Sending duplicate recordings failed", exc_info=True)
+
+
+async def on_duplicate_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    from core import indoor
+    query = update.callback_query
+    if not await button_allowed(update):
+        return
+    _, action, drop = query.data.split(":", 2)
+    await query.answer("Working..." if action == "delete" else "Kept both.")
+    try:
+        text = await asyncio.to_thread(indoor.resolve, int(drop), action)
+    except Exception as e:
+        logger.error("Duplicate button failed", exc_info=True)
+        text = f"❌ Failed: {e}"
+    try:
+        await query.edit_message_reply_markup(reply_markup=None)
+    except BadRequest:
+        pass
+    await context.bot.send_message(query.message.chat_id, text)
+
+
 async def job_flush_held(context: ContextTypes.DEFAULT_TYPE):
     """Notifications held overnight (core/notify.py quiet hours) go out once the night is over."""
     try:
@@ -1280,6 +1317,7 @@ def main():
     application.add_handler(CommandHandler("gym", cmd_gym, filters=allowed))
     application.add_handler(CommandHandler("gear", cmd_gear, filters=allowed))
     application.add_handler(CallbackQueryHandler(on_gear_button, pattern=r"^gear:"))
+    application.add_handler(CallbackQueryHandler(on_duplicate_button, pattern=r"^dup:"))
     application.add_handler(CallbackQueryHandler(on_workout_button, pattern=r"^wo:"))
     application.add_handler(CallbackQueryHandler(on_today_button, pattern=r"^tp:"))
     application.add_handler(CallbackQueryHandler(on_amber_button, pattern=r"^ta:"))
@@ -1302,6 +1340,7 @@ def main():
         if dtime(hh, mm) <= now < dtime(12, 0) and not (today_plan.load() or {}).get("message"):
             application.job_queue.run_once(job_briefing, 60, chat_id=chat_id, name=f"briefing-retry-{chat_id}")
         application.job_queue.run_repeating(job_flush_held, 600, first=90, name="notify-held")
+        application.job_queue.run_repeating(job_duplicates, 600, first=150, chat_id=chat_id, name=f"duplicates-{chat_id}")
         application.job_queue.run_repeating(job_today_check, TODAY_CHECK_MINUTES * 60, first=120,
                                             chat_id=chat_id, name=f"today-check-{chat_id}")
         application.job_queue.run_repeating(job_session_feedback, FEEDBACK_EVERY_MINUTES * 60, first=60,

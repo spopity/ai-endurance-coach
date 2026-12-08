@@ -162,6 +162,13 @@ async def run_sync(days: int = SYNC_WINDOW_DAYS) -> str:
     except Exception as e:
         logger.warning(f"Profile sync failed: {e}")
         parts.append("Profile: sync failed")
+    try:   # indoor apps: their FTP must follow Intervals.icu's; one session recorded twice counts once
+        from core import indoor
+        await asyncio.to_thread(indoor.ftp_watch)
+        if dupes := await asyncio.to_thread(indoor.check_duplicates):
+            parts.append(f"Duplicates: {len(dupes)} recording(s) counted once")
+    except Exception as e:
+        logger.warning(f"Indoor checks failed: {e}")
     try:
         # Late night data (a bad HRV) or a new session's feedback can make today's readiness worse:
         # today's locked plan follows (core/today.py; the bot edits its morning message).
