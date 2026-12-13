@@ -10,7 +10,7 @@ from core import schedule, today as T
 def day(week, monkeypatch):
     """A Monday with a pinned bike quality session; readiness, entries and done sessions can be
     changed in place (the week fixture's patched inputs read the same lists)."""
-    pin = "Bike quality: Threshold 3x10 min at 267-295 W, 5 min easy between (~65 min)"
+    pin = "Bike quality: Threshold 3x10 min at 240-265 W, 5 min easy between (~65 min)"
     state = {"readiness": {"level": "green", "verdict": "Good to go"},
              "entries": [entry("planned", [MONDAY], session=pin)], "done": []}
     week(today=MONDAY, entries=state["entries"], done=state["done"])

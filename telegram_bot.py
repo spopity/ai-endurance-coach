@@ -95,9 +95,10 @@ COMMANDS = [
      "the quarterly review: what the coach changed and what followed, the load you absorb"),
     ("🤖 Ask the coach", "twin", "<scenario>", "Ask the Athlete Twin a what-if directly",
      "a what-if straight to the Athlete Twin (projections, climb times, tapers)"),
-    ("🤖 Ask the coach", "kom", "<question>", "Ask the KOM agent (segments, KOMs)",
+    ("🤖 Ask the coach", "kom", "<question> | on | off", "KOM agent: ask, or switch it on/off",
      "a question straight to the KOM agent: your KOMs, gained/lost, gap to the KOM on a segment, targets "
-     "(always Claude; questions mentioning KOM or segment go there anyway)"),
+     "(always Claude; questions mentioning KOM or segment go there anyway). /kom on and /kom off switch the "
+     "whole agent (sync, alerts, answers); /kom alone shows whether it's on"),
     ("🤖 Ask the coach", "claude", "", "Answer with Claude (default)", "answer with Claude (the default)"),
     ("🤖 Ask the coach", "gemini", "", "Answer with Gemini (can save changes)",
      "answer with Gemini instead (/claude switches back)"),
@@ -302,15 +303,39 @@ async def cmd_twin(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await answer(update, context, text, forced_agent="athlete_twin")
 
 
+def _kom_switch_markup(is_on: bool) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[InlineKeyboardButton(
+        "⏸ Turn the KOM agent off" if is_on else "▶️ Turn the KOM agent on",
+        callback_data="komsw:off" if is_on else "komsw:on")]])
+
+
+async def _kom_switch(on: bool) -> str:
+    """Flips the switch (core/kom_switch.py; a root path unit starts or stops the KOM units)."""
+    from core import kom_switch
+    await asyncio.to_thread(kom_switch.set_switch, on)
+    if not await asyncio.to_thread(kom_switch.wait_for, on):
+        return "⚠️ The switch is set, but the KOM agent didn't follow within 20 s.\n" + await asyncio.to_thread(kom_switch.status_text)
+    if on:
+        return ("▶️ KOM agent ON. It syncs now and every 3 h, sends KOM gained/lost and weather-window alerts, "
+                "and answers segment questions.\n/kom off pauses it again.")
+    return "⏸ KOM agent OFF: no sync, no alerts, no segment answers - also after a restart.\n/kom on starts it again."
+
+
 async def cmd_kom(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    from core import kom_switch
     text = " ".join(context.args).strip()
-    if not text:
+    if text.lower() in ("on", "off"):
+        logger.info(f"KOM agent switched {text.lower()} from Telegram")
+        await update.effective_message.reply_text(await _kom_switch(text.lower() == "on"))
+        return
+    if not text or text.lower() == "status":
+        state = await asyncio.to_thread(kom_switch.running)
         await update.effective_message.reply_text(
-            "Usage: /kom <question>\n\nExamples:\n"
+            await asyncio.to_thread(kom_switch.status_text) + "\n\nAsk: /kom <question>\nExamples:\n"
             "/kom how many KOMs do I have?\n"
             "/kom how far am I from the KOM on Húšť?\n"
-            "/kom which KOMs are within 10% of my best?"
-        )
+            "/kom which KOMs are within 10% of my best?",
+            reply_markup=_kom_switch_markup(all(state.values())))
         return
     logger.info(f"Received Telegram /kom request: {text!r}")
     await answer(update, context, text, forced_agent="kom")
@@ -671,6 +696,20 @@ async def send_proposal(bot, chat_data: dict) -> bool:
                            "or keep it as planned? (buttons on the morning message)", reply_to_message_id=m["message_id"])
     await asyncio.to_thread(today_plan.mark_proposal_sent)
     return True
+
+
+async def on_kom_switch_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if not await button_allowed(update):
+        return
+    on = query.data == "komsw:on"
+    await query.answer("Switching on..." if on else "Switching off...")
+    try:
+        await query.edit_message_reply_markup(reply_markup=None)
+    except BadRequest:
+        pass
+    logger.info(f"KOM agent switched {'on' if on else 'off'} from a Telegram button")
+    await context.bot.send_message(query.message.chat_id, await _kom_switch(on))
 
 
 async def job_duplicates(context: ContextTypes.DEFAULT_TYPE):
@@ -1318,6 +1357,7 @@ def main():
     application.add_handler(CommandHandler("gear", cmd_gear, filters=allowed))
     application.add_handler(CallbackQueryHandler(on_gear_button, pattern=r"^gear:"))
     application.add_handler(CallbackQueryHandler(on_duplicate_button, pattern=r"^dup:"))
+    application.add_handler(CallbackQueryHandler(on_kom_switch_button, pattern=r"^komsw:(on|off)$"))
     application.add_handler(CallbackQueryHandler(on_workout_button, pattern=r"^wo:"))
     application.add_handler(CallbackQueryHandler(on_today_button, pattern=r"^tp:"))
     application.add_handler(CallbackQueryHandler(on_amber_button, pattern=r"^ta:"))

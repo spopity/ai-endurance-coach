@@ -49,6 +49,9 @@ def call_kom(state) -> dict:
         reply = ask_kom(question, prior)
         record("kom", operation="ask", component="kom", model="claude",
                duration_ms=int((time.monotonic() - started) * 1000), cost_usd=0)
+    except requests.ConnectionError:   # kom-api stopped: the agent is switched off (/kom off, core/kom_switch.py)
+        return {"messages": [AIMessage(content="The KOM agent is switched off, so it can't answer segment or KOM "
+                                                "questions. /kom on in Telegram starts it again.")]}
     except Exception as e:
         logger.error(f"KOM agent failed: {e}")
         record("kom", operation="ask", component="kom", ok=False,

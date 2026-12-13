@@ -106,7 +106,8 @@ Optionally, questions about **Strava segments and KOMs** go to a separate KOM ag
 (not part of this repository) that the chat reaches at `KOM_URL` with the shared `KOM_API_TOKEN`.
 Questions that mention a KOM, QOM, Local Legend or segment are routed there directly, and Telegram
 `/kom <question>` and the dashboard's agent picker reach it too. Without `KOM_API_TOKEN` the chat says
-the KOM agent isn't set up.
+the KOM agent isn't set up. `/kom on` and `/kom off` switch that service on or off from Telegram through a root-owned path
+unit (`deploy/ai-coach-kom-switch.path`); install it only if you run the KOM agent.
 
 **Push experiments:** tell the coach you can do more and it may go above the plan for up to two
 weeks, without changing the plan. The ceiling comes from a safe fitness ramp and from what you did

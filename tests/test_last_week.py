@@ -21,7 +21,7 @@ def test_grades():
 
 def test_planned_minutes():
     assert L.planned_minutes("60-75 min Zone 2 (146-196 W)") == (60, 75)
-    assert L.planned_minutes("Threshold 2x10 min at 267-295 W, 5 min easy between (~50 min)") == (50, 50)
+    assert L.planned_minutes("Threshold 2x10 min at 240-265 W, 5 min easy between (~50 min)") == (50, 50)
     assert L.planned_minutes("40 min easy + 6x20 s strides") == (40, 40)
     # an interval session without its total: not "5 min", the pushed workout's length instead
     assert L.planned_minutes("Threshold 3x10 min, 5 min easy between") is None

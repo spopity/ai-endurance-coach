@@ -85,13 +85,13 @@ def test_amber_drops_a_rep_and_adds_the_warm_up_test():
 
 
 @pytest.mark.parametrize("detail, expected, change", [
-    ("Threshold 3x10 min at 267-295 W, 5 min easy between (~65 min), warm-up test first + Gym heavy legs 35-40 min",
-     "Threshold 2x10 min at 267-295 W, 5 min easy between (~50 min), warm-up test first + Gym heavy legs 35-40 min",
+    ("Threshold 3x10 min at 240-265 W, 5 min easy between (~65 min), warm-up test first + Gym heavy legs 35-40 min",
+     "Threshold 2x10 min at 240-265 W, 5 min easy between (~50 min), warm-up test first + Gym heavy legs 35-40 min",
      "3x10 -> 2x10"),
     ("VO2max 5x4 min at 297-336 W, equal easy recoveries; 15 min warm-up, 10 min cool-down (~65 min)",
      "VO2max 4x4 min at 297-336 W, equal easy recoveries; 15 min warm-up, 10 min cool-down (~55 min)", "5x4 -> 4x4"),
     ("VO2max 3x3 min at 297-336 W, equal easy recoveries (~45 min)", None, None),          # VO2 floor: 3 reps
-    ("Threshold 2x10 min at 267-295 W, 5 min easy between (~50 min)", None, None),        # already 2
+    ("Threshold 2x10 min at 240-265 W, 5 min easy between (~50 min)", None, None),        # already 2
     ("Threshold run 45 min: 10 min easy + 3x20 s strides, 3x7 min at 155-162 bpm, 2 min jog between",
      "Threshold run 45 min: 10 min easy + 3x20 s strides, 2x7 min at 155-162 bpm, 2 min jog between", "3x7 -> 2x7"),
     ("Hills 8x60 s hard uphill, jog down", "Hills 7x60 s hard uphill, jog down", "8x60s -> 7x60s"),
@@ -105,7 +105,7 @@ def test_amber_text_drops_one_rep_of_the_main_set(detail, expected, change):
 
 def test_a_trimmed_pinned_session_still_passes_the_fidelity_check():
     from core.schedule import amber_text
-    text, _ = amber_text("Threshold 3x10 min at 267-295 W, 5 min easy between (~65 min), warm-up test first")
+    text, _ = amber_text("Threshold 3x10 min at 240-265 W, 5 min easy between (~65 min), warm-up test first")
     converted = "Warmup\n- 15m 55-70%\n\nMain set 2x\n- 10m 95-105%\n- 5m 50%\n\nCooldown\n- 5m 50%"
     assert W.check_pinned(text, converted)[1] == []
 

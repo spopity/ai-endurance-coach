@@ -99,7 +99,7 @@ def test_amber_trims_the_plan_text_on_day_one_only(week):
 
 def test_amber_trims_a_pinned_session_like_the_plan(week):
     """2026-12-02: the pinned 3x10 stayed 3x10 on the watch while the coach said 2x10."""
-    pin = "Bike quality: Threshold 3x10 min at 267-295 W, 5 min easy between (~65 min), warm-up test first"
+    pin = "Bike quality: Threshold 3x10 min at 240-265 W, 5 min easy between (~65 min), warm-up test first"
     plan = week(entries=[entry("planned", [MONDAY], session=pin)], readiness={"level": "amber"})
     s = next(s for s in plan["days"][0]["sessions"] if s["kind"] == "bike_q")
     assert s["pinned"] and "2x10 min" in s["detail"] and "(~50 min)" in s["detail"]

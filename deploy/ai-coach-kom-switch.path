@@ -1,0 +1,9 @@
+[Unit]
+Description=AI Coach v1 - watch the KOM agent's on/off switch (state/kom_switch.json, set from Telegram)
+
+[Path]
+PathModified=/opt/ai-coach-v1/state/kom_switch.json
+Unit=ai-coach-kom-switch.service
+
+[Install]
+WantedBy=multi-user.target

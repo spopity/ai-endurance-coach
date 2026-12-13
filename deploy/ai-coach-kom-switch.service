@@ -1,0 +1,7 @@
+[Unit]
+Description=AI Coach v1 - apply the KOM agent's on/off switch (enable/disable kom-api + kom-sync.timer)
+
+[Service]
+# Root on purpose: it starts and stops two fixed units. The file only chooses on or off.
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/ai-coach-v1/scripts/kom_switch.py
