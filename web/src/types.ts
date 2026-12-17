@@ -207,6 +207,26 @@ export interface NextSession {
   } | null;
 }
 
+/** "Last workout" card (GET /api/last-workout, core/workout_review.py): the head coach's private
+ * note on how the latest workout was executed and how it fits the training. */
+export type ReviewLevel = "good" | "note" | "watch";
+export interface LastWorkout {
+  activity: {
+    id: string;
+    name: string;
+    type: string;
+    start_time: string;
+    moving_time_sec: number | null;
+    rpe: number | null;
+    legs: string | null;
+  } | null;
+  review: { level: ReviewLevel; text: string; at: string } | null;
+  /** No review yet, or the athlete's RPE came in after it: the card asks for one (POST). */
+  stale: boolean;
+  /** Just imported - Intervals.icu may still be pairing it with the planned workout. */
+  settling: boolean;
+}
+
 /** System page (GET /api/usage): external calls logged in api_calls. */
 export interface UsageCall {
   ts: string;

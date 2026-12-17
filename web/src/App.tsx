@@ -15,6 +15,7 @@ import { PlanCard } from "./components/PlanCard";
 import { NextSessionCard } from "./components/NextSessionCard";
 import { WeekAheadCard } from "./components/WeekAheadCard";
 import { LastWeekCard } from "./components/LastWeekCard";
+import { LastWorkoutCard } from "./components/LastWorkoutCard";
 import { WorkoutCard } from "./components/WorkoutCard";
 import { ChatPanel } from "./components/ChatPanel";
 import { SystemPage } from "./components/SystemPage";
@@ -157,6 +158,7 @@ export default function App() {
             {overview ? <KpiRow data={overview} /> : <Skeleton className="h-[116px]" />}
 
             <NextSessionCard refreshKey={refreshKey} onAsk={askCoach} />
+            <LastWorkoutCard refreshKey={refreshKey} onAsk={askCoach} />
             <WorkoutCard refreshKey={refreshKey} />
             <WeekAheadCard refreshKey={refreshKey} />
             <LastWeekCard refreshKey={refreshKey} />

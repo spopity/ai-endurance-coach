@@ -4,7 +4,7 @@
  * Strava notes, sync) change in-memory state for this visit only - nothing leaves
  * the browser.
  */
-import type { FocusMode, NextSession, Overview, PlanWeek, Usage, UsageCall, WeekPoint } from "../types";
+import type { FocusMode, LastWorkout, NextSession, ReviewLevel, Overview, PlanWeek, Usage, UsageCall, WeekPoint } from "../types";
 import {
   ATHLETE, DATA, RACE, THIS_MONDAY, TODAY, addDays, doneByKind, focusText, hrvStatus, injuryReport, iso, latest,
   planWeek, planWhy, readiness, sessionsFor, stravaNote, weekActivities,
@@ -232,6 +232,28 @@ function nextSession(): NextSession {
   };
 }
 
+/** "Last workout" card: a review per session kind (core/workout_review.py writes it with the head coach). */
+const REVIEWS: Record<string, [ReviewLevel, string][]> = {
+  endurance: [["good", "Textbook Zone 2: steady power, almost no heart-rate drift, done exactly as planned. That's the aerobic volume this base week is built on - nothing to fix."]],
+  sst: [["note", "All reps done at target, but heart rate drifted late in the last block. Fine for now - with HRV a bit low this week, fuel the next long session properly."]],
+  vo2: [["watch", "Last rep came in 8% under target and RPE was 9 - the session did its job, but that's more fatigue than this block expects. Worth keeping an eye on if it repeats."]],
+  run: [["good", "Easy run kept honestly easy - almost all of it in Z1-2. It keeps the run goal ticking over without taking anything from the bike."]],
+  weights: [["good", "Gym done as planned. Upper body only, so the legs are unaffected for the bike."]],
+};
+const reviewAt = new Date(Date.now() - 2 * 3600e3).toISOString();
+let reviewVariant = 0;
+
+function lastWorkout(): LastWorkout {
+  const a = lastTraining();
+  const options = REVIEWS[a.kind] ?? REVIEWS.endurance;
+  const [level, text] = options[reviewVariant % options.length];
+  return {
+    activity: { id: a.id, name: a.name, type: a.type, start_time: a.start, moving_time_sec: a.hours ? Math.round(a.hours * 3600) : null,
+      rpe: a.kind === "vo2" ? 9 : a.kind === "sst" ? 7 : null, legs: a.kind === "vo2" ? "heavy" : null },
+    review: { level, text, at: reviewAt }, stale: false, settling: false,
+  };
+}
+
 function activity(id: string) {
   const a = DATA.activities.find((x) => x.id === id);
   if (!a) throw new HttpError(404, "Activity not found.");
@@ -363,6 +385,7 @@ export async function handle(method: string, url: URL, body: Record<string, unkn
     if (path === "/api/last-week") return lastWeek();
     if (path === "/api/workouts") return workoutDay();
     if (path === "/api/next-session") return nextSession();
+    if (path === "/api/last-workout") return lastWorkout();
     if (path === "/api/focus") return { ...state.focus, options: { cycling: "Cycling focus", dual: "Dual-sport (bike + run)" } };
     if (path === "/api/activities") return DATA.activities.slice(0, num("limit", 20)).map(({ kind: _k, day: _d, interval: _i, strava_note: _n, ...a }) => a);
     if (path === "/api/injury") return injuryReport();
@@ -392,6 +415,11 @@ export async function handle(method: string, url: URL, body: Record<string, unkn
       if (mode !== "cycling" && mode !== "dual") throw new HttpError(400, `Unknown training focus '${mode}'`);
       state.focus = { mode, since: iso(TODAY) };
       return { ...state.focus, options: { cycling: "Cycling focus", dual: "Dual-sport (bike + run)" } };
+    }
+    if (path === "/api/last-workout") {
+      await wait(2200 + Math.random() * 1200); // the coach looking at it
+      if (body.redo) reviewVariant++;
+      return lastWorkout();
     }
     if (path === "/api/next-session") {
       await wait(2600 + Math.random() * 1500); // the coach thinking

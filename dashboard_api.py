@@ -28,7 +28,7 @@ from core.focus import MODES as FOCUS_MODES, get_focus, set_focus
 from core.injury_checks import run_injury_checks
 from core.plan import upcoming_plan
 from core.schedule import TZ as SCHEDULE_TZ, build as build_schedule
-from core import strava, today as today_plan, workouts
+from core import strava, today as today_plan, workout_review, workouts
 from core.strava_notes import build_note, load_activity, publish_note, require_write_scope, strava_url
 from core.races import fetch_upcoming_races
 from core.usage import usage_summary
@@ -242,6 +242,28 @@ def _next_session_payload() -> dict:
 
 class NextSessionRequest(BaseModel):
     redo: bool = False
+
+
+@router.get("/last-workout")
+def last_workout():
+    return workout_review.payload()
+
+
+class LastWorkoutRequest(BaseModel):
+    redo: bool = False
+
+
+@router.post("/last-workout")
+async def last_workout_review(req: LastWorkoutRequest):
+    """Writes the review of the latest workout when it has none (or a stale one), or again with `redo`."""
+    w = await asyncio.to_thread(workout_review.latest_workout)
+    if not w:
+        raise HTTPException(status_code=404, detail="No workouts yet.")
+    if req.redo or workout_review.stale(w):
+        if not await asyncio.to_thread(workout_review.review, w["external_id"]):
+            raise HTTPException(status_code=502, detail="The coach couldn't be reached - try again.")
+        logger.info(f"Last workout {'re-' if req.redo else ''}reviewed from the dashboard.")
+    return await asyncio.to_thread(workout_review.payload)
 
 
 @router.get("/next-session")

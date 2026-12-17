@@ -51,6 +51,13 @@ def main() -> int:
 
     for line in results:
         print(line)
+    if not args.dry_run:   # the dashboard's "Last workout" note, ready before it's opened
+        try:
+            from core import workout_review
+            if r := workout_review.ensure_latest():
+                print(f"Last workout reviewed ({r['level']}): {r['text']}")
+        except Exception as e:
+            logger.error(f"Workout review failed: {e}", exc_info=True)
     return 1 if any(": failed" in r for r in results) else 0
 
 

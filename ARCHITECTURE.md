@@ -763,6 +763,23 @@ Every 10 minutes the timer looks for activities of **any type** that are at leas
   preview a note, allow a rewrite with extra context, and post it. Manual posts
   override `#nocoach`.
 
+### 4.7a Last workout review (`core/workout_review.py`)
+
+The dashboard's **Last workout** card, under Next training: a private note from the head coach on
+how the latest workout (walks, hikes and outings under 10 min don't count) was executed against
+its plan and how it fits the week, the block and the goals - or what to be aware of.
+
+- **Facts from code:** the Strava note's facts block and context, `planned_for(a, hint=False)`,
+  the athlete's RPE / legs, and `checks()`: compliance of the pushed workout (tests excepted),
+  IF above Zone 2 or quality zones on an easy ride, HR drift over 5% (judged lightly on quality),
+  an easy run with quality HR time, RPE 9+ outside a test, heavy/sore legs.
+- **The coach** (`ai_coach`, with its full context) answers two lines: `Verdict: good|note|watch`
+  and one or two sentences. It never names or changes the next session.
+- **Stored** on the activity (`review`, `review_level`, `review_at`, migration 023). The
+  Strava-notes timer writes it for fresh workouts 15 min after import (`ensure_latest`, backing off
+  an hour after a failure); the dashboard writes it when there is none, or when the RPE came in
+  after it (`stale`). `GET/POST /api/last-workout` (`redo` writes it again).
+
 ### 4.7b Push experiments (`core/push.py`)
 
 The athlete says "I can do more" in chat and the coach may go above the plan for a short window.
@@ -1296,6 +1313,7 @@ Added on 2026-12-08, before a possible switch to MyWhoosh in February 2027:
 | `thresholds.py` | LT1 from DFA-alpha1 (chest-strap RR data), Zone 2 from it, critical speed from a CS test; `state/thresholds.json` (§4.6d) | Zones from the athlete's own physiology, not fixed % of FTP |
 | `last_week.py` | The last 7 days: each planned session against what was done, with a grade (§4.6b) | The dashboard's planned-vs-done view |
 | `schedule.py` | The rolling 7-day plan: lays out what's left of the week's session mix around availability, readiness (written into day 1's text), return to training and the hard/easy rules, with concrete targets; keeps today's locked plan | One day-by-day plan for the coach, dashboard and Telegram; adapts after every sync |
+| `workout_review.py` | The "Last workout" note: code checks + the head coach's verdict (good / note / watch) and one or two sentences, stored on the activity | How the last session went, privately |
 | `strava_notes.py` | Builds, merges and posts Strava coach notes for every activity type (facts + a funny Gemini comment: planned vs done and the training benefit), with privacy rules and `#nocoach` | The public coach voice on Strava |
 | `notify.py` | Sends a plain Telegram message from scripts and timers, recorded in the outbox | Alerts from the health check, sync check and name sync |
 | `outbox.py` | Every Telegram message the athlete gets (bot, scripts, KOM service), and what the coach sees with a chat message: the recent notifications and the message replied to | The coach always knows which message the athlete answers |
@@ -1398,6 +1416,7 @@ Added on 2026-12-08, before a possible switch to MyWhoosh in February 2027:
 | `src/components/Card.tsx` | The shared `Card`, `Segmented` toggle and `Skeleton` loader | Consistent card styling |
 | `src/components/Chart.tsx` | A tree-shaken ECharts wrapper | Small bundle for every chart |
 | `src/components/KpiRow.tsx` | Top tiles: fitness, fatigue, form, FTP (with eFTP drift), 7-day HRV, this week's load | At-a-glance status |
+| `src/components/LastWorkoutCard.tsx` | The head coach's review of the latest workout with a good / note / watch badge; Ask coach and Redo buttons | How the last session went |
 | `src/components/NextSessionCard.tsx` | The shared next-session decision with its reason; "decide again" button | Shows the coach's one decision |
 | `src/components/PmcChart.tsx` | CTL/ATL/TSB chart with a range toggle | Fitness trend |
 | `src/components/WellnessChart.tsx` | HRV, resting HR, sleep and overnight SpO2 chart against the baseline | Recovery trend |

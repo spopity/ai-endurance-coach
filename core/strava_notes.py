@@ -244,16 +244,18 @@ def _pushed_workout(a: dict) -> dict | None:
         return None
 
 
-def planned_for(a: dict) -> str | None:
+def planned_for(a: dict, hint: bool = True) -> str | None:
     """What was planned for activity `a`: the workout pushed to Intervals.icu it was paired with
     (with the compliance), else the session pinned to its day, else the next session the coach had
-    decided after the previous activity (the one standing when the athlete trained)."""
+    decided after the previous activity (the one standing when the athlete trained).
+    `hint`: add the Strava note's tone hint for an uncompleted workout."""
     from core import availability  # lazy: keeps this module light for the dashboard import
     pushed = _pushed_workout(a)
     if pushed:   # the exact workout on Intervals.icu, and how much of it was done
         done = f" Intervals.icu compliance: {pushed['compliance']:.0f}%." if pushed["compliance"] is not None else ""
         return (f"{pushed['name']} (pushed to the watch). Steps:\n{without_fuel(pushed['description'])}\n{done}"
-                " Under 80% means the planned session wasn't completed - say so honestly, with humour.")
+                + (" Under 80% means the planned session wasn't completed - say so honestly, with humour."
+                   if hint else ""))
     day = a["start_time"].astimezone(LOCAL_TZ).date()
     try:
         pin = availability.planned_session(day, include_past=True)
@@ -290,19 +292,26 @@ def write_comment(facts: str, context: str, notes: str | None = None, planned: s
         return None
 
 
+def same_day_line(a: dict) -> str | None:
+    """The other activities of `a`'s local day, as a context line (they belong to the same plan)."""
+    same_day = query("""
+        SELECT type, name, moving_time_sec FROM activities
+        WHERE superseded_by IS NULL AND external_id <> %s
+          AND (start_time AT TIME ZONE %s)::date = (%s AT TIME ZONE %s)::date ORDER BY start_time;
+    """, (a["external_id"], str(LOCAL_TZ), a["start_time"], str(LOCAL_TZ)))
+    if not same_day:
+        return None
+    return "Also done the same day (part of the same plan - don't say it was skipped): " + "; ".join(
+        f"{r['type']} '{r['name']}' {round((r['moving_time_sec'] or 0) / 60)} min" for r in same_day) + "."
+
+
 def build_note(a: dict, notes: str | None = None) -> str:
     """`notes`: the athlete's extra context for the comment (falls back to what they gave last time)."""
     with trigger("strava_note"):
         facts, context = build_facts(a)
         planned = planned_for(a)
-        same_day = query("""
-            SELECT type, name, moving_time_sec FROM activities
-            WHERE superseded_by IS NULL AND external_id <> %s
-              AND (start_time AT TIME ZONE %s)::date = (%s AT TIME ZONE %s)::date ORDER BY start_time;
-        """, (a["external_id"], str(LOCAL_TZ), a["start_time"], str(LOCAL_TZ)))
-        if same_day:
-            context += "\nAlso done the same day (part of the same plan - don't say it was skipped): " + "; ".join(
-                f"{r['type']} '{r['name']}' {round((r['moving_time_sec'] or 0) / 60)} min" for r in same_day) + "."
+        if line := same_day_line(a):
+            context += "\n" + line
         # Still decided here (the timer runs right after a new activity), so Telegram and the dashboard
         # have it - but the note no longer says what comes next.
         get_or_decide(a)
