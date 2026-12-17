@@ -1,13 +1,14 @@
 """
 Coach notes in Strava activity descriptions: a facts block computed in code
-(session type, intervals, power/load, fitness change - nothing about the plan week) plus 2-3
-sentences from Gemini, appended below the athlete's own description.
+(session type, intervals, power/load, fitness change - nothing about the plan week) plus the
+coach's comment, appended below the athlete's own description.
 
-Strava descriptions are public to everyone who can see the activity, so notes
-never include wellness, injury, body-weight or FTP-check information. The comment compares
-what was done with what was planned for it (the session pinned to that day, else the next
-session decided after the previous activity), says what the session did for the body and is
-meant to be funny. It never says what comes next - that lives on the dashboard and Telegram.
+The comment is the dashboard's "Last workout" review (core/workout_review.py: how the session was
+executed against its plan and how it fits the training), reworded by Gemini for the public and a bit funny:
+Strava descriptions are seen by everyone who can see the activity, so it never includes RPE, how
+the legs felt, wellness, readiness, injury, illness, body-weight or FTP-test information. Without
+a review (walks, hikes, the coach unreachable) Gemini writes a comment of the same kind from the
+facts (write_comment). It never says what comes next - that lives on the dashboard and Telegram.
 
 The posted text is stored in activities.strava_note, so a re-post replaces exactly
 that part of the description and nothing the athlete wrote. A description containing
@@ -47,12 +48,12 @@ RECOVERY_IF = 0.55  # Coggan active recovery: below 55% of FTP
 
 COMMENT_PROMPT = """You are a sharp, funny endurance coach writing 2-3 short sentences (max 60 words) under a workout on
 Strava, for the athlete and their followers. Do two things:
-1. Compare what was done with what was planned for this session (below): nailed it, did more, cut it short, swapped
-   it for something else, or a bonus session nobody asked for. Be honest - a session cut short is not "crushed".
-2. Say what the session did for the body (the training benefit), specific to this session.
+1. Say how it was executed against what was planned for this session (below): nailed it, did more, cut it short,
+   swapped it for something else, or a bonus session nobody asked for. Be honest - a session cut short is not "crushed".
+2. Say what the session did for the body and how it fits the training, specific to this session.
 Make it genuinely funny: dry wit, a light pun or a playful comparison is welcome; tease the session or the effort,
-never the athlete. No hype, no clichés like "beast mode". Do NOT say what comes next or suggest a next session.
-Never mention the plan's week or phase (build/deload/recovery week) or session counts - only this one session.
+never the athlete. No hype, no clichés like "beast mode". Do NOT say what
+comes next or suggest a next session. Never mention session counts.
 Plain text only - no markdown, no hashtags, no emojis, no greeting, no sign-off. Use only facts given below; don't
 repeat the numbers already in the facts block. The activity name is just the athlete's own title - don't treat it
 as a description (except for gym sessions: there it names the muscles worked, see "Gym session" below - never
@@ -277,6 +278,42 @@ def planned_for(a: dict, hint: bool = True) -> str | None:
     return session_line(rows[0]["next_session"]) if rows else None
 
 
+PUBLIC_PROMPT = """Below is a coach's private note to an athlete about their last workout. Reword it for the public
+Strava description of that workout, seen by the athlete's followers. Keep its meaning and verdict (nailed it, did
+more, cut it short...) and what it says about the training, written to the athlete - 2-3 short sentences, at most
+60 words. Make it a bit funny, as a sharp, funny endurance coach would: dry wit, a light pun or a playful comparison
+is welcome; tease the session or the effort, never the athlete. No hype, no clichés like "beast mode". Honest: a
+session cut short is not "crushed".
+
+Remove or turn into neutral wording ("it felt controlled", "a tough day") everything confidential: RPE or how hard it
+felt as a number, how the legs felt, HRV, sleep, resting heart rate, readiness, fatigue or recovery scores, illness,
+injuries, pain, body weight, FTP tests or FTP values. HR drift, power, pace and the session's purpose are fine.
+Don't add new claims, don't say what comes next, and don't repeat numbers already in the facts block.
+Plain text only - no markdown, no hashtags, no emojis, no greeting, no sign-off.{athlete_notes}
+
+Facts block (shown above your text):
+{facts}
+
+The coach's private note:
+{review}
+
+Answer with the public text only."""
+
+
+def public_comment(review: str, facts: str, notes: str | None = None) -> str | None:
+    """The coach's private review (core/workout_review.py), reworded for the public Strava description."""
+    try:
+        llm = gemini_llm("strava_note_writer", temperature=0.6)
+        extra = ATHLETE_NOTES.format(notes=notes.strip()) if notes and notes.strip() else ""
+        content = llm.invoke(PUBLIC_PROMPT.format(review=review, facts=facts, athlete_notes=extra)).content
+        if isinstance(content, list):
+            content = "".join(p.get("text", "") if isinstance(p, dict) else str(p) for p in content)
+        return " ".join(str(content).split()) or None
+    except Exception as e:
+        logger.warning(f"Public rewording of the review failed: {e}")
+        return None
+
+
 def write_comment(facts: str, context: str, notes: str | None = None, planned: str | None = None) -> str | None:
     try:
         llm = gemini_llm("strava_note_writer", temperature=0.6)
@@ -315,7 +352,15 @@ def build_note(a: dict, notes: str | None = None) -> str:
         # Still decided here (the timer runs right after a new activity), so Telegram and the dashboard
         # have it - but the note no longer says what comes next.
         get_or_decide(a)
-        comment = write_comment(facts, context, notes if notes is not None else a.get("strava_note_context"), planned)
+        notes = notes if notes is not None else a.get("strava_note_context")
+        comment = None
+        if a["type"] not in NOT_TRAINING:   # the dashboard's review, reworded for the public
+            from core import workout_review
+            review = workout_review.for_activity(a["external_id"])
+            if review:
+                comment = public_comment(review["text"], facts, notes)
+        if not comment:
+            comment = write_comment(facts, context, notes, planned)
     return "\n".join([facts, "", comment, SIGNATURE] if comment else [facts, SIGNATURE])
 
 

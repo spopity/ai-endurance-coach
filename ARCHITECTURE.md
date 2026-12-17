@@ -741,10 +741,13 @@ Every 10 minutes the timer looks for activities of **any type** that are at leas
 20 min long, less than 2 days old, at least 15 min past import, and not yet noted.
 
 - **Text:** a facts block computed in code (session type, intervals, duration/distance,
-  NP/IF or pace, TSS, kJ, temperature, fitness change, achievements), plus 2–3 funny
-  Gemini sentences that compare what was done with what was planned and say what the
-  session did for the body. They never say what comes next (that is on the dashboard and
-  Telegram), but the timer still triggers the next-session decision.
+  NP/IF or pace, TSS, kJ, temperature, fitness change, achievements), plus the coach's
+  comment: the dashboard's Last workout review (4.7a), reworded by Gemini for the public, a bit funny
+  (`public_comment`: RPE, legs, wellness, readiness, injury, weight and FTP tests become neutral
+  wording or are dropped). Walks, hikes, or no review (coach unreachable): Gemini writes one or
+  two sentences of the same kind from the facts (`write_comment`). The comment never says what
+  comes next (that is on the dashboard and Telegram), but the timer still triggers the
+  next-session decision. A review rewritten later (the RPE came in) doesn't re-post the note.
 - **The 🎯 line:** the session type, and the planned type ("Threshold run", "VO2max") when it was
   done from a pushed workout. Rides add Intervals.icu's detected intervals. Runs don't, because
   that detection misses heart-rate reps; they show the time in HR Z3+ ("16m30s Z4 + 6m28s Z3 HR")
@@ -1314,7 +1317,7 @@ Added on 2026-12-08, before a possible switch to MyWhoosh in February 2027:
 | `last_week.py` | The last 7 days: each planned session against what was done, with a grade (§4.6b) | The dashboard's planned-vs-done view |
 | `schedule.py` | The rolling 7-day plan: lays out what's left of the week's session mix around availability, readiness (written into day 1's text), return to training and the hard/easy rules, with concrete targets; keeps today's locked plan | One day-by-day plan for the coach, dashboard and Telegram; adapts after every sync |
 | `workout_review.py` | The "Last workout" note: code checks + the head coach's verdict (good / note / watch) and one or two sentences, stored on the activity | How the last session went, privately |
-| `strava_notes.py` | Builds, merges and posts Strava coach notes for every activity type (facts + a funny Gemini comment: planned vs done and the training benefit), with privacy rules and `#nocoach` | The public coach voice on Strava |
+| `strava_notes.py` | Builds, merges and posts Strava coach notes for every activity type (facts + the Last workout review reworded for the public), with privacy rules and `#nocoach` | The public coach voice on Strava |
 | `notify.py` | Sends a plain Telegram message from scripts and timers, recorded in the outbox | Alerts from the health check, sync check and name sync |
 | `outbox.py` | Every Telegram message the athlete gets (bot, scripts, KOM service), and what the coach sees with a chat message: the recent notifications and the message replied to | The coach always knows which message the athlete answers |
 | `telegram_format.py` | Markdown → Telegram HTML conversion, splitting long messages | Correct formatting of bot messages |

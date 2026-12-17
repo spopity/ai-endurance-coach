@@ -10,8 +10,9 @@ The facts come from code: the Strava note's facts block, what was planned (plann
 athlete's RPE / legs and a few execution checks (checks()). The coach only interprets them, in
 two lines: a verdict (good / note / watch) and one or two sentences.
 
-Stored on the activity (review, review_level, review_at), made once: by the Strava-notes timer
-right after a new activity, or by the dashboard when it finds none. It is made again when the
+Stored on the activity (review, review_level, review_at), made once: by the Strava note of the
+activity (which posts a public rewording of it), by the Strava-notes timer, or by the dashboard
+when it finds none. It is made again when the
 athlete's RPE arrives after it (stale()), or on request.
 """
 import logging
@@ -190,6 +191,19 @@ def review(external_id: str) -> dict | None:
              "WHERE external_id = %s AND superseded_by IS NULL;", (text, level, external_id))
     logger.info(f"Workout review for {external_id} ({level}): {text!r}")
     return {"level": level, "text": text}
+
+
+def for_activity(external_id: str) -> dict | None:
+    """The review of `external_id` ({level, text}): the stored one while current, else written now.
+    Used by the Strava note (core/strava_notes.py), which posts a public version of it."""
+    rows = query("""
+        SELECT a.review, a.review_level, a.review_at, f.answered_at AS feedback_at
+        FROM activities a LEFT JOIN session_feedback f ON f.external_id = a.external_id
+        WHERE a.external_id = %s AND a.superseded_by IS NULL;
+    """, (external_id,))
+    if rows and not stale(rows[0]):
+        return {"level": rows[0]["review_level"] or "note", "text": rows[0]["review"]}
+    return review(external_id)
 
 
 def ensure_latest() -> dict | None:
