@@ -242,7 +242,8 @@ def today_section(plan: dict | None, day: dict, why: str | None = None, steps: b
         now = {(x["kind"], x["detail"]) for x in plan["sessions"]}
         shorter = [x for x in p["sessions"] if (x["kind"], x["detail"]) not in now]
         lines += ["", f"🟠 **Readiness is amber** ({p['verdict']}). Shorter version:"]
-        lines += [f"• {x['title']}: {x['detail']}" for x in shorter] or [f"• {p['proposed']}"]
+        from core.schedule import session_text
+        lines += [f"• {session_text(x)}" for x in shorter] or [f"• {p['proposed']}"]
         lines.append("*Shorten it, or keep it as planned? (buttons below)*")
     why = why or (plan or {}).get("why")
     if why:

@@ -38,3 +38,11 @@ export function formZone(tsb: number): { label: string; color: string } {
   if (tsb > -30) return { label: "Optimal", color: "#34d399" };
   return { label: "High risk", color: "#f87171" };
 }
+
+/** A session's detail without its own title in front (core/schedule.detail_text): a pinned part
+ * written as "Gym - heavy legs: Squat ..." shows under its title as "Squat ...". */
+export function detailText(title: string, detail: string): string {
+  const t = title.trim();
+  if (t && detail.slice(0, t.length + 1).toLowerCase() === `${t.toLowerCase()}:`) return detail.slice(t.length + 1).trimStart() || detail;
+  return detail;
+}

@@ -4,7 +4,7 @@
  * Strava notes, sync) change in-memory state for this visit only - nothing leaves
  * the browser.
  */
-import type { FocusMode, LastWorkout, NextSession, ReviewLevel, Overview, PlanWeek, Usage, UsageCall, WeekPoint } from "../types";
+import type { FocusMode, LastWorkout, NextSession, PersonalRecords, PrItem, PrRange, ReviewLevel, Overview, PlanWeek, Usage, UsageCall, WeekPoint } from "../types";
 import {
   ATHLETE, DATA, RACE, THIS_MONDAY, TODAY, addDays, doneByKind, focusText, hrvStatus, injuryReport, iso, latest,
   planWeek, planWhy, readiness, sessionsFor, stravaNote, weekActivities,
@@ -254,6 +254,40 @@ function lastWorkout(): LastWorkout {
   };
 }
 
+/** "Personal records" card: peak power and run times estimated from each demo activity. */
+const PR_POWER: [number, string, number][] = [[5, "5 s", 3.3], [60, "1 min", 1.7], [300, "5 min", 1.17], [1200, "20 min", 1.02], [3600, "1 h", 0.94]];
+const PR_RUN: [number, string][] = [[5000, "5k"], [10000, "10k"], [21097.5, "Half"], [42195, "Marathon"]];
+const PR_DAYS: Record<PrRange, number> = { "7d": 7, "1m": 30, "6m": 182, "12m": 365, all: 100000 };
+
+function prs(range: PrRange): PersonalRecords {
+  const cutoff = (days: number) => addDays(TODAY, -days).getTime();
+  const pick = (days: number) => DATA.activities.filter((a) => new Date(a.start).getTime() >= cutoff(days));
+  const link = (a: (typeof DATA.activities)[number]) => ({ id: a.id, name: a.name, type: a.type, date: a.start.slice(0, 10), url: "https://www.strava.com/" });
+  const ride = (days: number) => PR_POWER.map(([secs, label, factor]) => {
+    let best: { v: number; a: (typeof DATA.activities)[number] } | null = null;
+    for (const a of pick(days)) {
+      if (a.group !== "Bike" || !a.np || !a.if || (a.hours ?? 0) * 3600 < secs) continue;
+      const effort = secs <= 60 ? 0.8 + 0.2 * a.if : Math.min(1, a.if / 0.9);   // easy rides hold back
+      const v = Math.round((a.np / a.if) * factor * effort * (0.97 + 0.03 * ((a.id.length * 7 + secs) % 3)));
+      if (!best || v > best.v) best = { v, a };
+    }
+    return { key: secs, label, v: best?.v ?? null, a: best?.a ?? null };
+  });
+  const run = (days: number) => PR_RUN.map(([m, label]) => {
+    let best: { v: number; a: (typeof DATA.activities)[number] } | null = null;
+    for (const a of pick(days)) {
+      if (a.group !== "Run" || !a.distance_km || !a.hours || a.distance_km * 1000 < m) continue;
+      const v = Math.round((a.hours * 3600 / (a.distance_km * 1000)) * m * 0.96);
+      if (!best || v < best.v) best = { v, a };
+    }
+    return { key: m, label, v: best?.v ?? null, a: best?.a ?? null };
+  });
+  const build = (rows: { key: number; label: string; v: number | null; a: (typeof DATA.activities)[number] | null }[],
+                 ever: { v: number | null; a: unknown }[]): PrItem[] =>
+    rows.map((r, i) => ({ key: r.key, label: r.label, value: r.v, all_time: !!r.a && r.a === ever[i].a, activity: r.a ? link(r.a) : null }));
+  return { range, ride: build(ride(PR_DAYS[range]), ride(PR_DAYS.all)), run: build(run(PR_DAYS[range]), run(PR_DAYS.all)) };
+}
+
 function activity(id: string) {
   const a = DATA.activities.find((x) => x.id === id);
   if (!a) throw new HttpError(404, "Activity not found.");
@@ -386,6 +420,7 @@ export async function handle(method: string, url: URL, body: Record<string, unkn
     if (path === "/api/workouts") return workoutDay();
     if (path === "/api/next-session") return nextSession();
     if (path === "/api/last-workout") return lastWorkout();
+    if (path === "/api/prs") return prs((url.searchParams.get("range") ?? "12m") as PrRange);
     if (path === "/api/focus") return { ...state.focus, options: { cycling: "Cycling focus", dual: "Dual-sport (bike + run)" } };
     if (path === "/api/activities") return DATA.activities.slice(0, num("limit", 20)).map(({ kind: _k, day: _d, interval: _i, strava_note: _n, ...a }) => a);
     if (path === "/api/injury") return injuryReport();

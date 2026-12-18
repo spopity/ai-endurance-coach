@@ -80,7 +80,8 @@ def code_session(now: datetime | None = None) -> dict | None:
         return {"date": None, "line": "Rest - no training in the next 7 days (see availability)", "today": False,
                 "provisional": False, "sessions": []}
     is_today = day["date"] == _today().isoformat()
-    line = " + ".join(f"{s['title']}: {s['detail']}" + (f" ({s['note']})" if s.get("note") else "")
+    from core.schedule import session_text
+    line = " + ".join(session_text(s) + (f" ({s['note']})" if s.get("note") else "")
                       for s in day["sessions"])
     if not is_today:
         line = f"{day['weekday']} {day['date'][8:]}.{day['date'][5:7]}. - {line}"

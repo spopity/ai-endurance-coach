@@ -30,6 +30,8 @@ from datetime import date, datetime, timedelta, timezone
 logger = logging.getLogger("AI_COACH_V1.selfcheck")
 
 NEXT_SESSION_GRACE_MIN = 45   # the sync re-decides a stale next session every 30 min
+# "Title: Title:" - a session title repeated in front of its own detail (2026-12-18).
+REPEATED_TITLE = re.compile(r"(?<![\w-])([A-Z][\w ()+/-]{2,40}?): \1:")
 BROKEN_TEXT = re.compile(r"\bNone\b|\bnan\b|\{|\}|\[\]|\(\)")   # a value that didn't fill in
 
 
@@ -235,7 +237,9 @@ def check_next_session(r: _Report, now: datetime):
     if age > timedelta(hours=MAX_AGE_HOURS):
         return   # stale: the next sync re-decides it
     stored, plan = session_line(a["next_session"]), code_session()["line"]
-    if stored != plan and age > timedelta(minutes=NEXT_SESSION_GRACE_MIN):
+    # Stored before 2026-12-18 with the title twice ("Easy run: Easy run: ..."): the same session.
+    same = REPEATED_TITLE.sub(lambda m: f"{m.group(1)}:", stored) == plan
+    if not same and age > timedelta(minutes=NEXT_SESSION_GRACE_MIN):
         r.bug("next session differs from the plan", f"stored {a['next_session_at']:%d.%m. %H:%M} UTC: {stored[:120]!r}; "
               f"the plan: {plan[:120]!r}")
 
@@ -268,15 +272,28 @@ def check_workouts(r: _Report, plan: dict, today: date):
                        "Update", day["date"])
 
 
+def repeated_title(text: str) -> str | None:
+    """A session title said twice in a row ("Gym - heavy legs: Gym - heavy legs: Squat ..."), or None."""
+    m = REPEATED_TITLE.search(text or "")
+    return m.group(0) if m else None
+
+
 def check_surfaces(r: _Report, plan: dict, today: date):
-    """The texts the athlete reads render: /week, the plan summary, today's line, the last 7 days."""
+    """The texts the athlete reads render: /week, the plan summary, today's line, the next session,
+    the last 7 days - and no session title is said twice in a row."""
     from core import last_week, schedule
     from core import today as today_plan
-    for name, text in (("/week", schedule.markdown(plan)), ("plan summary", schedule.summary(plan))):
+    from core.next_session import code_session
+    texts = [("/week", schedule.markdown(plan)), ("plan summary", schedule.summary(plan)),
+             ("next session", (code_session() or {}).get("line") or "-")]
+    for name, text in texts[:2]:
         if not text or BROKEN_TEXT.search(text):
             r.bug("broken text", f"{name} renders {text[:80]!r}")
     if lock := today_plan.load(today):
-        today_plan.summary(lock["sessions"])
+        texts.append(("today's plan", today_plan.summary(lock["sessions"])))
+    for name, text in texts:
+        if rep := repeated_title(text):
+            r.bug("title said twice", f"{name} reads {rep!r}")
     lw = last_week.build(today)
     if not isinstance(lw, dict) or "days" not in lw:
         r.bug("last 7 days", f"unexpected result {str(lw)[:80]}")

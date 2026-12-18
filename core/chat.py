@@ -162,6 +162,12 @@ async def run_sync(days: int = SYNC_WINDOW_DAYS) -> str:
     except Exception as e:
         logger.warning(f"Profile sync failed: {e}")
         parts.append("Profile: sync failed")
+    try:   # personal records: the best efforts of the synced days (core/bests.py)
+        from core import bests
+        with trigger("sync"):
+            await asyncio.to_thread(bests.sync, days)
+    except Exception as e:
+        logger.warning(f"Best efforts sync failed: {e}")
     try:   # indoor apps: their FTP must follow Intervals.icu's; one session recorded twice counts once
         from core import indoor
         await asyncio.to_thread(indoor.ftp_watch)

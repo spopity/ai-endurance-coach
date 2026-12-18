@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Bike, CalendarDays, Dumbbell, Footprints, Pin } from "lucide-react";
 import { api } from "../api";
 import type { WeekAhead, WeekSport } from "../types";
+import { detailText } from "../lib/format";
 import { Card, Skeleton } from "./Card";
 
 const SPORT: Record<WeekSport, { icon: typeof Bike; color: string }> = {
@@ -88,7 +89,7 @@ export function WeekAheadCard({ refreshKey }: { refreshKey: number }) {
                               {s.title}
                               {s.pinned && <Pin size={11} className="text-slate-400" />}
                             </div>
-                            <p className="mt-0.5 text-[11px] text-slate-400">{s.detail}</p>
+                            <p className="mt-0.5 text-[11px] text-slate-400">{detailText(s.title, s.detail)}</p>
                             {s.note && <p className="mt-0.5 text-[11px] italic text-amber-300/80">{s.note}</p>}
                           </li>
                         );

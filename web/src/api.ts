@@ -1,4 +1,4 @@
-import type { Activity, LastWorkout, ChatMessage, ChatModel, SessionProposal, FocusMode, InjuryReport, NextSession, Overview, PlanWeek, PmcPoint, StravaNoteStatus, TrainingFocus, Usage, WeekAhead, LastWeek, WorkoutDay, WeekPoint, WellnessPoint, GoalsStatus, GearStatus } from "./types";
+import type { Activity, LastWorkout, PersonalRecords, PrRange, ChatMessage, ChatModel, SessionProposal, FocusMode, InjuryReport, NextSession, Overview, PlanWeek, PmcPoint, StravaNoteStatus, TrainingFocus, Usage, WeekAhead, LastWeek, WorkoutDay, WeekPoint, WellnessPoint, GoalsStatus, GearStatus } from "./types";
 
 /** Not logged in (core/web_auth.py): go to the login page. */
 function checkLogin(res: Response) {
@@ -32,6 +32,7 @@ export const api = {
   workouts: (day?: string) => get<WorkoutDay>(`/api/workouts${day ? `?day=${day}` : ""}`),
   workoutAction: (day: string, kind: string, action: "push" | "skip" | "remove") =>
     post<WorkoutDay>(`/api/workouts/${day}/${kind}/${action}`, {}),
+  prs: (range: PrRange) => get<PersonalRecords>(`/api/prs?range=${range}`),
   lastWorkout: () => get<LastWorkout>("/api/last-workout"),
   reviewLastWorkout: (redo: boolean) => post<LastWorkout>("/api/last-workout", { redo }),
   nextSession: () => get<NextSession>("/api/next-session"),

@@ -783,6 +783,21 @@ its plan and how it fits the week, the block and the goals - or what to be aware
   an hour after a failure); the dashboard writes it when there is none, or when the RPE came in
   after it (`stale`). `GET/POST /api/last-workout` (`redo` writes it again).
 
+### 4.7c Personal records (`core/bests.py`)
+
+The dashboard's **Personal records** card, beside Next training / Last workout: peak power
+(5 s, 1 min, 5 min, 20 min, 1 h) and the fastest 5k / 10k / half / marathon, over 7 days, a month,
+6 or 12 months or all time. A 🏆 marks a value that is also the all-time best; hovering shows the
+activity and its date, a click opens it on Strava (Intervals.icu without a Strava id).
+
+- **Data:** `activity_bests` (migration 024): each activity's best effort per duration / distance,
+  found inside the activity by Intervals.icu (`activity-power-curves`, `activity-pace-curves`).
+  Refreshed for the synced days after every sync (`bests.sync`); the whole history once with
+  `scripts/backfill_bests.py`. `GET /api/prs?range=7d|1m|6m|12m|all` reads only the database.
+- **Plausibility:** power over 2500 W is a spike; a run segment faster than 6.3 m/s is a GPS glitch;
+  a "run" with a vehicle's top speed (over 54 km/h) and over 4 m/s on average was a ride or a skate.
+  Only ride types (no e-bikes) and run types count; superseded double recordings don't.
+
 ### 4.7b Push experiments (`core/push.py`)
 
 The athlete says "I can do more" in chat and the coach may go above the plan for a short window.
@@ -1100,7 +1115,9 @@ planned as a heavy-legs gym day). The self-check looks for these first.
     back unless the athlete pinned one, no test dropped, no empty or broken text (`None`, `{}`);
   - every session of today and tomorrow builds a workout; a workout on Intervals.icu the plan has
     since changed is a notice (the morning message asks to tap Update);
-  - /week, the plan summary, today's line and the last 7 days render;
+  - /week, the plan summary, today's line, the next session and the last 7 days render, and none
+    says a session title twice ("Gym - heavy legs: Gym - heavy legs: ..."; `schedule.session_text`
+    drops a title the detail already starts with, as a pinned part the coach wrote often does);
   - tomorrow as the morning check would lay it out (green, from what is known tonight) keeps the
     same rules.
   A check that crashes is a problem of its own. `problems` are bugs; `notices` are worth knowing.
@@ -1316,6 +1333,7 @@ Added on 2026-12-08, before a possible switch to MyWhoosh in February 2027:
 | `thresholds.py` | LT1 from DFA-alpha1 (chest-strap RR data), Zone 2 from it, critical speed from a CS test; `state/thresholds.json` (§4.6d) | Zones from the athlete's own physiology, not fixed % of FTP |
 | `last_week.py` | The last 7 days: each planned session against what was done, with a grade (§4.6b) | The dashboard's planned-vs-done view |
 | `schedule.py` | The rolling 7-day plan: lays out what's left of the week's session mix around availability, readiness (written into day 1's text), return to training and the hard/easy rules, with concrete targets; keeps today's locked plan | One day-by-day plan for the coach, dashboard and Telegram; adapts after every sync |
+| `bests.py` | Personal records: per-activity best efforts from Intervals.icu into `activity_bests`, and the best per window | The Personal records card |
 | `workout_review.py` | The "Last workout" note: code checks + the head coach's verdict (good / note / watch) and one or two sentences, stored on the activity | How the last session went, privately |
 | `strava_notes.py` | Builds, merges and posts Strava coach notes for every activity type (facts + the Last workout review reworded for the public), with privacy rules and `#nocoach` | The public coach voice on Strava |
 | `notify.py` | Sends a plain Telegram message from scripts and timers, recorded in the outbox | Alerts from the health check, sync check and name sync |
@@ -1346,6 +1364,7 @@ Added on 2026-12-08, before a possible switch to MyWhoosh in February 2027:
 | `update_plan.py` | Recomputes the adaptive plan, measures the thresholds (LT1, critical speed), syncs Withings weigh-ins, runs the low-energy check, the goals and the markers snapshot / adjustment log (quarterly review on the first night of a quarter), then the progress check (`--dry-run` to preview, `--notify` for Telegram on a phase change or a stimulus starting/ending) | Keeps `training_blocks` in step with the training done |
 | `post_strava_notes.py` | CLI: post pending notes, `--dry-run`, `--activity` for one activity | Run by the Strava-notes timer |
 | `sync_strava_names.py` | Matches Strava (last 6 months, `--full` for all) to local activities and pushes Strava names to Intervals.icu and the database | Run by the nightly name timer |
+| `backfill_bests.py` | Fills `activity_bests` with the whole history, a year at a time; re-runnable | Run once by hand (2026-12-18) |
 | `backfill_strava_history.py` | One-time: uploads Strava-only activities to Intervals.icu (TCX from streams), links double recordings, re-imports the DB; re-runnable, report in `state/strava_backfill_report.txt` | Run once by hand (2026-10-11) |
 | `check_intervals_sync.py` | Reconciliation of activities and wellness over the last 15 days (`--days N`, `--full`), `--fix`, `--notify` | Run by the nightly sync-check timer |
 | `backup.py` | Nightly encrypted backup: `pg_dump` (custom format) and `state/`, AES-256 with `BACKUP_PASSPHRASE`, each verified by decrypting and reading it back, into `/var/backups/ai-coach` (14 daily + 8 weekly), then mirrored to the NAS over SMB (`smbprotocol`; `NAS_*` in `.env`, folder `<NAS_SHARE>/ai-coach`, each upload read back and SHA-256-checked; SMB 3 encryption when offered, else a signed SMB 2 session - the files are encrypted anyway); `--nas-only` re-mirrors; restore steps in its docstring | Data survives losing the container, the database or the whole server |
@@ -1419,6 +1438,7 @@ Added on 2026-12-08, before a possible switch to MyWhoosh in February 2027:
 | `src/components/Card.tsx` | The shared `Card`, `Segmented` toggle and `Skeleton` loader | Consistent card styling |
 | `src/components/Chart.tsx` | A tree-shaken ECharts wrapper | Small bundle for every chart |
 | `src/components/KpiRow.tsx` | Top tiles: fitness, fatigue, form, FTP (with eFTP drift), 7-day HRV, this week's load | At-a-glance status |
+| `src/components/PersonalRecordsCard.tsx` | Peak power and fastest runs over a chosen window; hover = activity and date, click = the activity | Personal records |
 | `src/components/LastWorkoutCard.tsx` | The head coach's review of the latest workout with a good / note / watch badge; Ask coach and Redo buttons | How the last session went |
 | `src/components/NextSessionCard.tsx` | The shared next-session decision with its reason; "decide again" button | Shows the coach's one decision |
 | `src/components/PmcChart.tsx` | CTL/ATL/TSB chart with a range toggle | Fitness trend |

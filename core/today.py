@@ -133,7 +133,8 @@ def summary(sessions: list[dict]) -> str:
     """One line: the sessions as the athlete reads them."""
     if not sessions:
         return "Rest"
-    return " + ".join(f"{s['title']}: {s['detail']}" for s in sessions)
+    from core.schedule import session_text   # lazy: core.schedule imports a lot
+    return " + ".join(session_text(s) for s in sessions)
 
 
 # --- decide, check ---

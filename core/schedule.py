@@ -85,6 +85,20 @@ TITLES = {"bike_q": "Bike quality", "long_ride": "Long ride", "ride": "Easy ride
           "gym_core": "Gym - core + mobility", "ftp_test": "FTP test", "run_test": "CS test (run)"}
 
 
+def detail_text(s: dict) -> str:
+    """The session's detail without its own title in front: a pinned part the coach wrote as
+    "Gym - heavy legs: Squat ..." would otherwise read "Gym - heavy legs: Gym - heavy legs: Squat"."""
+    detail, title = s["detail"], s["title"].strip()
+    if title and detail[:len(title) + 1].lower() == title.lower() + ":":
+        return detail[len(title) + 1:].lstrip() or detail
+    return detail
+
+
+def session_text(s: dict, tag: str = "") -> str:
+    """"Title: detail" - the title once (detail_text)."""
+    return f"{s['title']}{tag}: {detail_text(s)}"
+
+
 # --- what the week asks for and what's done ---
 
 def _week_kind(monday: date) -> tuple[str | None, dict | None]:
@@ -1271,7 +1285,7 @@ def summary(plan: dict | None = None) -> str:
             lines.append(f"{head}: rest")
         else:
             limit = f" [max {d['max_minutes']} min]" if d["max_minutes"] else ""
-            parts = [f"{s['title']}{' (pinned)' if s['pinned'] else ''}: {s['detail']}"
+            parts = [session_text(s, " (pinned)" if s["pinned"] else "")
                      + (f" - {s['note']}" if s["note"] else "") for s in d["sessions"]]
             lines.append(f"{head}{limit}: " + " + ".join(parts))
     if plan["dropped"]:
@@ -1304,7 +1318,7 @@ def markdown(plan: dict | None = None) -> str:
         lines.append(f"{head}{limit}")
         for s in d["sessions"]:
             tag = " 📌" if s["pinned"] else " 🔥" if s["hard"] and s["sport"] != "gym" else ""
-            lines.append(f"{EMOJI[s['sport']]} {s['title']}{tag}: {s['detail']}"
+            lines.append(f"{EMOJI[s['sport']]} {session_text(s, tag)}"
                          + (f" _({s['note']})_" if s["note"] else ""))
         if d.get("weather"):
             lines.append(d["weather"]["text"])

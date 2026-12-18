@@ -207,6 +207,24 @@ export interface NextSession {
   } | null;
 }
 
+/** "Personal records" card (GET /api/prs, core/bests.py). */
+export type PrRange = "7d" | "1m" | "6m" | "12m" | "all";
+export interface PrItem {
+  /** Seconds (ride) or metres (run). */
+  key: number;
+  label: string;
+  /** Watts (ride) or seconds (run); null when nothing in the window. */
+  value: number | null;
+  /** Also the all-time best. */
+  all_time: boolean;
+  activity: { id: string; name: string; type: string; date: string; url: string } | null;
+}
+export interface PersonalRecords {
+  range: PrRange;
+  ride: PrItem[];
+  run: PrItem[];
+}
+
 /** "Last workout" card (GET /api/last-workout, core/workout_review.py): the head coach's private
  * note on how the latest workout was executed and how it fits the training. */
 export type ReviewLevel = "good" | "note" | "watch";

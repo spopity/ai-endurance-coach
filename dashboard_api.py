@@ -28,7 +28,7 @@ from core.focus import MODES as FOCUS_MODES, get_focus, set_focus
 from core.injury_checks import run_injury_checks
 from core.plan import upcoming_plan
 from core.schedule import TZ as SCHEDULE_TZ, build as build_schedule
-from core import strava, today as today_plan, workout_review, workouts
+from core import bests, strava, today as today_plan, workout_review, workouts
 from core.strava_notes import build_note, load_activity, publish_note, require_write_scope, strava_url
 from core.races import fetch_upcoming_races
 from core.usage import usage_summary
@@ -242,6 +242,14 @@ def _next_session_payload() -> dict:
 
 class NextSessionRequest(BaseModel):
     redo: bool = False
+
+
+@router.get("/prs")
+def personal_records(range: str = "12m"):
+    try:
+        return _cached(f"prs:{range}", 300, lambda: bests.records(range))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.get("/last-workout")

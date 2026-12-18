@@ -16,6 +16,7 @@ import { NextSessionCard } from "./components/NextSessionCard";
 import { WeekAheadCard } from "./components/WeekAheadCard";
 import { LastWeekCard } from "./components/LastWeekCard";
 import { LastWorkoutCard } from "./components/LastWorkoutCard";
+import { PersonalRecordsCard } from "./components/PersonalRecordsCard";
 import { WorkoutCard } from "./components/WorkoutCard";
 import { ChatPanel } from "./components/ChatPanel";
 import { SystemPage } from "./components/SystemPage";
@@ -157,8 +158,14 @@ export default function App() {
           <div className="mx-auto max-w-[1600px] space-y-3 lg:space-y-4">
             {overview ? <KpiRow data={overview} /> : <Skeleton className="h-[116px]" />}
 
-            <NextSessionCard refreshKey={refreshKey} onAsk={askCoach} />
-            <LastWorkoutCard refreshKey={refreshKey} onAsk={askCoach} />
+            {/* Next and last training side by side with the records (desktop); stacked on phones. */}
+            <div className="grid grid-cols-1 gap-3 lg:gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
+              <div className="min-w-0 space-y-3 lg:space-y-4">
+                <NextSessionCard refreshKey={refreshKey} onAsk={askCoach} />
+                <LastWorkoutCard refreshKey={refreshKey} onAsk={askCoach} />
+              </div>
+              <div className="[&>section]:h-full"><PersonalRecordsCard refreshKey={refreshKey} /></div>
+            </div>
             <WorkoutCard refreshKey={refreshKey} />
             <WeekAheadCard refreshKey={refreshKey} />
             <LastWeekCard refreshKey={refreshKey} />
