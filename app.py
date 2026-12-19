@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 
@@ -16,6 +17,26 @@ logger = logging.getLogger("AI_COACH_V1.app")
 app = FastAPI(title="Athlete Multi-Agent Core Platform (v1)")
 app.include_router(dashboard_router)
 web_auth.install(app)  # login (DASHBOARD_TOKEN) in front of everything but local calls
+
+
+@app.on_event("startup")
+async def start_watchdog():
+    """systemd's watchdog (core/watchdog.py): pings from the event loop; a hung loop gets restarted."""
+    from core import watchdog
+    app.state.watchdog = asyncio.create_task(watchdog.keep_alive())
+
+
+@app.get("/healthz", include_in_schema=False)
+async def healthz():
+    """For the self-heal check (core/heal.py, a local call): the loop answers, a worker thread runs
+    and the database replies. Nothing but ok / not ok."""
+    from core.overview import query
+    try:
+        await asyncio.wait_for(asyncio.to_thread(query, "SELECT 1 AS ok;"), timeout=10)
+        return {"ok": True}
+    except Exception as e:
+        logger.warning(f"Health check: database unavailable: {e}")
+        return JSONResponse(status_code=503, content={"ok": False, "db": False})
 
 # The dashboard is a React app built into web/dist (cd web && npm run build).
 # The original single-page chat UI stays available at /classic.

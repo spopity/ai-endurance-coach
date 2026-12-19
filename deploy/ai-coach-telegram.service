@@ -18,6 +18,10 @@ WorkingDirectory=/opt/ai-coach-v1
 ExecStart=/opt/ai-coach-v1/venv/bin/python /opt/ai-coach-v1/telegram_bot.py
 Restart=on-failure
 RestartSec=10
+# Hang detection (core/watchdog.py): the event loop pings every 100 s; no ping for 5 min = killed
+# and restarted (Restart=on-failure). core/heal.py tells the athlete.
+WatchdogSec=300
+NotifyAccess=main
 StandardOutput=journal
 StandardError=journal
 

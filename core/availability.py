@@ -26,6 +26,7 @@ import fcntl
 import json
 import logging
 import os
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
@@ -35,6 +36,7 @@ logger = logging.getLogger("AI_COACH_V1.availability")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PATH = os.path.join(ROOT, "state", "availability.json")
 LOCK_PATH = PATH + ".lock"
+LOCK_TIMEOUT_SEC = 30
 
 KINDS = {
     "sick": "ill - no training",
@@ -53,7 +55,16 @@ def _locked():
     """One writer at a time (the app and the Telegram bot are separate processes)."""
     os.makedirs(os.path.dirname(PATH), exist_ok=True)
     with open(LOCK_PATH, "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        deadline = time.monotonic() + LOCK_TIMEOUT_SEC
+        while True:   # a writer that hangs holding the lock must not hang the bot and the app too
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"Availability is locked by another process for over {LOCK_TIMEOUT_SEC} s "
+                                       "- try again in a moment.")
+                time.sleep(0.1)
         try:
             yield
         finally:

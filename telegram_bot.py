@@ -95,10 +95,11 @@ COMMANDS = [
      "the quarterly review: what the coach changed and what followed, the load you absorb"),
     ("🤖 Ask the coach", "twin", "<scenario>", "Ask the Athlete Twin a what-if directly",
      "a what-if straight to the Athlete Twin (projections, climb times, tapers)"),
-    ("🤖 Ask the coach", "kom", "<question> | on | off", "KOM agent: ask, or switch it on/off",
+    ("🤖 Ask the coach", "kom", "<question> | start | pause | stop", "KOM agent: ask, or start/pause/stop it",
      "a question straight to the KOM agent: your KOMs, gained/lost, gap to the KOM on a segment, targets "
-     "(always Claude; questions mentioning KOM or segment go there anyway). /kom on and /kom off switch the "
-     "whole agent (sync, alerts, answers); /kom alone shows whether it's on"),
+     "(always Claude; questions mentioning KOM or segment go there anyway). /kom start runs the whole agent "
+     "(sync, alerts, answers), /kom pause keeps it syncing and answering but sends no alerts, /kom stop turns "
+     "it off; /kom alone shows which"),
     ("🤖 Ask the coach", "claude", "", "Answer with Claude (default)", "answer with Claude (the default)"),
     ("🤖 Ask the coach", "gemini", "", "Answer with Gemini (can save changes)",
      "answer with Gemini instead (/claude switches back)"),
@@ -303,39 +304,54 @@ async def cmd_twin(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await answer(update, context, text, forced_agent="athlete_twin")
 
 
-def _kom_switch_markup(is_on: bool) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([[InlineKeyboardButton(
-        "⏸ Turn the KOM agent off" if is_on else "▶️ Turn the KOM agent on",
-        callback_data="komsw:off" if is_on else "komsw:on")]])
+KOM_BUTTONS = {"start": "▶️ Start", "pause": "⏸ Pause (no alerts)", "stop": "⏹ Stop"}
 
 
-async def _kom_switch(on: bool) -> str:
-    """Flips the switch (core/kom_switch.py; a root path unit starts or stops the KOM units)."""
+def _kom_switch_markup(now: str) -> InlineKeyboardMarkup:
+    """The two modes it isn't in."""
+    return InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=f"komsw:{m}")
+                                  for m, label in KOM_BUTTONS.items() if m != now]])
+
+
+KOM_SWITCHED = {
+    "start": ("▶️ KOM agent ON. It syncs now and every 3 h, sends KOM gained/lost and weather-window alerts, "
+              "and answers segment questions.\n/kom pause silences the alerts, /kom stop turns it off."),
+    "pause": ("⏸ KOM agent PAUSED: it keeps syncing and answers segment questions, but sends no alerts. KOMs gained "
+              "or lost meanwhile come in one message after /kom start; weather windows found meanwhile are dropped.\n"
+              "/kom start for alerts again, /kom stop to turn it off."),
+    "stop": ("⏹ KOM agent STOPPED: no sync, no alerts, no segment answers - also after a restart.\n"
+             "/kom start starts it again (/kom pause: running, without alerts)."),
+}
+
+
+async def _kom_switch(mode: str) -> str:
+    """Sets the mode (core/kom_switch.py; a root path unit starts or stops the KOM units)."""
     from core import kom_switch
-    await asyncio.to_thread(kom_switch.set_switch, on)
-    if not await asyncio.to_thread(kom_switch.wait_for, on):
+    mode = kom_switch.ALIASES.get(mode, mode)
+    await asyncio.to_thread(kom_switch.set_mode, mode)
+    if not await asyncio.to_thread(kom_switch.wait_for, mode != "stop"):
         return "⚠️ The switch is set, but the KOM agent didn't follow within 20 s.\n" + await asyncio.to_thread(kom_switch.status_text)
-    if on:
-        return ("▶️ KOM agent ON. It syncs now and every 3 h, sends KOM gained/lost and weather-window alerts, "
-                "and answers segment questions.\n/kom off pauses it again.")
-    return "⏸ KOM agent OFF: no sync, no alerts, no segment answers - also after a restart.\n/kom on starts it again."
+    return KOM_SWITCHED[mode]
+
+
+KOM_WORDS = ("start", "pause", "stop", "on", "off", "resume")
 
 
 async def cmd_kom(update: Update, context: ContextTypes.DEFAULT_TYPE):
     from core import kom_switch
     text = " ".join(context.args).strip()
-    if text.lower() in ("on", "off"):
-        logger.info(f"KOM agent switched {text.lower()} from Telegram")
-        await update.effective_message.reply_text(await _kom_switch(text.lower() == "on"))
+    if text.lower() in KOM_WORDS:
+        logger.info(f"KOM agent: {text.lower()} from Telegram")
+        await update.effective_message.reply_text(await _kom_switch(text.lower()))
         return
     if not text or text.lower() == "status":
-        state = await asyncio.to_thread(kom_switch.running)
+        now = await asyncio.to_thread(kom_switch.current)
         await update.effective_message.reply_text(
             await asyncio.to_thread(kom_switch.status_text) + "\n\nAsk: /kom <question>\nExamples:\n"
             "/kom how many KOMs do I have?\n"
             "/kom how far am I from the KOM on Húšť?\n"
             "/kom which KOMs are within 10% of my best?",
-            reply_markup=_kom_switch_markup(all(state.values())))
+            reply_markup=_kom_switch_markup(now))
         return
     logger.info(f"Received Telegram /kom request: {text!r}")
     await answer(update, context, text, forced_agent="kom")
@@ -702,14 +718,14 @@ async def on_kom_switch_button(update: Update, context: ContextTypes.DEFAULT_TYP
     query = update.callback_query
     if not await button_allowed(update):
         return
-    on = query.data == "komsw:on"
-    await query.answer("Switching on..." if on else "Switching off...")
+    mode = query.data.split(":", 1)[1]
+    await query.answer({"start": "Starting...", "pause": "Pausing...", "stop": "Stopping..."}.get(mode, "Switching..."))
     try:
         await query.edit_message_reply_markup(reply_markup=None)
     except BadRequest:
         pass
-    logger.info(f"KOM agent switched {'on' if on else 'off'} from a Telegram button")
-    await context.bot.send_message(query.message.chat_id, await _kom_switch(on))
+    logger.info(f"KOM agent: {mode} from a Telegram button")
+    await context.bot.send_message(query.message.chat_id, await _kom_switch(mode))
 
 
 async def job_duplicates(context: ContextTypes.DEFAULT_TYPE):
@@ -1310,6 +1326,17 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE):
     logger.error("Unhandled Telegram bot error", exc_info=context.error)
 
 
+async def job_heartbeat(context: ContextTypes.DEFAULT_TYPE):
+    """Every minute, from the event loop: the heartbeat file the self-heal check reads (core/heal.py)
+    and systemd's watchdog ping (core/watchdog.py) - a hung loop stops both and gets restarted."""
+    from core import heal, watchdog
+    try:
+        await asyncio.to_thread(heal.beat)
+    except OSError as e:
+        logger.warning(f"Heartbeat not written: {e}")
+    watchdog.ping()
+
+
 async def post_init(application: Application):
     await application.bot.set_my_commands([BotCommand(c, menu) for _, c, _, menu, _ in COMMANDS])
     me = await application.bot.get_me()
@@ -1357,7 +1384,7 @@ def main():
     application.add_handler(CommandHandler("gear", cmd_gear, filters=allowed))
     application.add_handler(CallbackQueryHandler(on_gear_button, pattern=r"^gear:"))
     application.add_handler(CallbackQueryHandler(on_duplicate_button, pattern=r"^dup:"))
-    application.add_handler(CallbackQueryHandler(on_kom_switch_button, pattern=r"^komsw:(on|off)$"))
+    application.add_handler(CallbackQueryHandler(on_kom_switch_button, pattern=r"^komsw:(start|pause|stop|on|off)$"))
     application.add_handler(CallbackQueryHandler(on_workout_button, pattern=r"^wo:"))
     application.add_handler(CallbackQueryHandler(on_today_button, pattern=r"^tp:"))
     application.add_handler(CallbackQueryHandler(on_amber_button, pattern=r"^ta:"))
@@ -1370,6 +1397,7 @@ def main():
     global BRIEFING_CUTOFF
     ch, cm = (int(x) for x in (env.get("BRIEFING_CUTOFF") or DEFAULT_BRIEFING_CUTOFF).split(":"))
     BRIEFING_CUTOFF = max(dtime(ch, cm), dtime(hh, mm))
+    application.job_queue.run_repeating(job_heartbeat, 60, first=1, name="heartbeat")
     application.job_queue.run_daily(job_midday_log, MIDDAY_LOG_TIME.replace(tzinfo=LOCAL_TZ), name="readiness-midday-log")
     for chat_id in allowed_ids:  # private chat id == user id
         application.job_queue.run_daily(job_briefing, briefing_at, chat_id=chat_id, name=f"briefing-{chat_id}")

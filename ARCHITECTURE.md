@@ -36,9 +36,10 @@ the rules that depart from expert practice, is in `EVIDENCE.md`.
 |---|---|---|
 | `app.py` | systemd `ai-coach-v1.service` (port 8000) | FastAPI: dashboard, JSON API, chat streaming, `/sync-data` |
 | `telegram_bot.py` | systemd `ai-coach-telegram.service` | Morning briefing and check-in, today's workouts with Push to Intervals.icu, session feedback, chat, `/week`, `/workout`, `/strava` note editor |
-| Data sync | host crontab, every 30 min: `POST /sync-data` | Pulls the last 5 days of activities and fitness from Intervals.icu and health data from Garmin |
+| Data sync | coach's crontab, every 30 min: `POST /sync-data` (curl `--max-time 900`) | Pulls the last 5 days of activities and fitness from Intervals.icu and health data from Garmin |
 | Strava notes | `ai-coach-strava-notes.timer`, every 10 min | Writes a coach note into each new activity's Strava description |
 | Intervals.icu health | `ai-coach-intervals-health.timer`, every 15 min | Sends a Telegram alert when the API goes down or recovers |
+| Self-heal | `ai-coach-heal.timer`, every 10 min | Finds what quietly went wrong (calendar, a step after a new activity, stuck work, hangs) and fixes what is safe (§4.23) |
 | Sync check | `ai-coach-sync-check.timer`, 03:30 nightly | Re-imports the last 15 days from Garmin, then finds and imports any Intervals.icu records of the last 15 days the 5-day sync missed |
 | Adaptive plan | `ai-coach-plan.timer`, 04:00 nightly | Recomputes `training_blocks` from the training done; Telegram message when this week's phase changes |
 | Strava name sync | `ai-coach-strava-names.timer`, 04:15 nightly | Copies activity names from Strava (last 6 months) to Intervals.icu and the database |
@@ -184,11 +185,15 @@ Every chat message goes through a LangGraph pipeline:
      database and Strava sync, always Claude); `agents/kom.py` only forwards the question and
      the recent conversation with the shared `KOM_API_TOKEN`. Messages that mention a KOM, QOM,
      Local Legend or segment go there by keyword, without the routing model.
-     **On/off from Telegram** (2026-12-13): `/kom on` / `/kom off` (or the button under `/kom`)
-     writes `state/kom_switch.json` (`core/kom_switch.py`). The bot runs as `coach` and can't
-     start services, so the root-owned `ai-coach-kom-switch.path` watches that file and runs
-     `scripts/kom_switch.py`, which enables or disables exactly `kom-api.service` and
-     `kom-sync.timer`. The file only chooses on or off. While it's off the chat answers "switched off".
+     **Start / pause / stop from Telegram** (2026-12-13 on/off, 2026-12-19 three modes): `/kom start`,
+     `/kom pause`, `/kom stop` (or the buttons under `/kom`; `on`/`off` still mean start/stop) write
+     `state/kom_switch.json` (`core/kom_switch.py`, `{"on", "mode"}`). Start runs everything; pause
+     keeps the sync and the answers but sends no alerts (`/opt/kom` `kom/switch.py`, read by its
+     `scripts/sync.py`: KOMs gained/lost wait and arrive in one message after start, weather windows
+     are dropped); stop turns it off. The bot runs as `coach` and can't start services, so the
+     root-owned `ai-coach-kom-switch.path` watches that file and runs `scripts/kom_switch.py`, which
+     enables (start, pause) or disables (stop) exactly `kom-api.service` and `kom-sync.timer`. The file
+     only chooses on or off for it. While stopped the chat answers "stopped".
    - `ai_coach`: everything else. It is the default and the fallback if routing fails.
    - (`life_optimization`: Google Calendar. Disabled until Calendar is set up.)
    A front-end can skip the supervisor by forcing an agent (Telegram `/twin` and `/kom`, the
@@ -1237,6 +1242,47 @@ Added on 2026-12-08, before a possible switch to MyWhoosh in February 2027:
 
 ---
 
+### 4.23 Self-heal (`core/heal.py`, `scripts/self_heal.py`, `core/watchdog.py`)
+
+Since 2026-12-19, the athlete's request: checks that find what has quietly gone wrong, and fix what
+is safe to fix. Every 10 minutes (`ai-coach-heal.timer`, `--notify`); log `logs/heal.log`, state and
+the last result `state/heal/state.json`, every fix in `state/heal/repairs.jsonl`.
+
+- **The Intervals.icu calendar** (today and tomorrow) against the workouts we pushed
+  (`state/workouts/`): the same workout there twice → the extra copies deleted (ours only:
+  `external_id` `aicoach-<date>-<kind>`); re-created under a new id → followed; deleted there →
+  marked skipped here, as Remove does (otherwise the next Update would quietly put it back);
+  today's queued workout 15 min after the morning check, or tomorrow's 15 min after the 21:05 evening
+  lock, still not there → pushed again; ours there but no longer in the plan → told, never deleted.
+- **After a new activity:** every activity of the last 2 days on Intervals.icu is in the database
+  40 min after it was first seen missing (else a sync is run); the latest workout has its review
+  (§4.7a), rides with power and runs of 5 km+ have best efforts (§4.7c), the latest activity has its
+  next session, 45 min after import; a Strava note unposted 2 h after import is posted, then told.
+- **Stuck work:** a database session idle inside a transaction for 10+ min is ended (it can hold
+  locks), a query running 30+ min cancelled; notifications held overnight still unsent after 07:15
+  are sent; a timer that isn't active, or a job running for 2 h+, is told. The oneshot units have a
+  `TimeoutStartSec` (a hung run used to block its timer for ever); a dashboard chat turn stops after
+  15 min (`chat_jobs.MAX_MINUTES`); the availability lock gives up after 30 s instead of hanging both
+  processes; the sync cron's curl has `--max-time 900`.
+- **Hangs:** `Restart=on-failure` only catches a crash. The dashboard and the bot now ping the
+  systemd watchdog from their event loop (`core/watchdog.py`, `WatchdogSec=300`): a hung loop is
+  killed and restarted. Self-heal also asks the dashboard's `/healthz` (event loop, a worker thread and
+  the database; local calls only, no login) and reads the bot's heartbeat
+  (`state/heal/telegram`, written every minute), and tells when systemd restarted either
+  (`NRestarts`).
+- **The rules:**
+  - What is only derived (review, records, next session, a sync) is fixed silently; what touches
+    Intervals.icu is fixed and told; what would change training or delete something of the athlete's
+    is only told.
+  - Checked again after the fix: still wrong = told, not retried.
+  - **A fix that keeps coming back is a bug:** the same kind of fix needed more than twice in 7 days
+    isn't made again - it is told once as a bug ("🐞 Not fixed again"), to be fixed in the code
+    (record the day first, §4.18).
+  - A problem is told once while it lasts, not again within a day if it comes back; a check that
+    fails (an API down) is told after 3 runs in a row. Messages go through `core/notify.py`
+    (nothing 22:00-07:00).
+- `scripts/self_heal.py --dry-run` shows what it would fix; `--only calendar,liveness` runs some checks.
+
 ## 5. Every file in the project
 
 ### Root
@@ -1313,13 +1359,15 @@ Added on 2026-12-08, before a possible switch to MyWhoosh in February 2027:
 | `api_log.py` | Records every outgoing call into `api_calls`: LangChain usage callback (tokens, cost estimate, price table), `requests` hook for HTTP services, `trigger()` reason tags | Source data for the System page and Gemini cost tracking |
 | `usage.py` | Aggregates `api_calls` for `/api/usage`: totals, timeline, cost projection, components, flows, busy hours, recent calls | Feeds the dashboard's System page |
 | `chat.py` | Shared front-end helpers: `ask_supervisor` (async/sync), SSE `stream_reply`, `run_sync`, agent display names | The web UI, Telegram and timers talk to the graph the same way |
-| `chat_jobs.py` | Dashboard chat turns as server jobs: finished without the page, picked up from event N after a dropped connection, kept 2 days | A phone's screen turning off no longer loses the answer |
+| `chat_jobs.py` | Dashboard chat turns as server jobs: finished without the page, picked up from event N after a dropped connection, kept 2 days, stopped after 15 min | A phone's screen turning off no longer loses the answer |
 | `history.py` | Conversation memory: the last 6 messages, the format the supervisor sees | Makes follow-up questions work |
 | `briefing.py` | The morning message: computed facts (readiness, HRV, load vs plan, warnings, race countdown) plus "Today": the locked plan as workouts, with the coach's why | The one daily Telegram message |
 | `today.py` | The day's plan, locked the evening before (`decide_evening`) or at the morning check (`state/today/<date>.json`); the morning and `check()` only make it easier: red / availability at once, amber as a Shorten / Keep proposal (§4.5b, §4.5c) | Every channel shows the same session all day, and Intervals.icu has it the evening before |
 | `gear.py` | Gear from Strava: shoes by Strava's total, chain and tyres by distance since their last record (tyres outdoors only), alerts once per level (§4.21) | Shoes and drivetrain replaced on time |
 | `indoor.py` | After each sync: a reminder to set the indoor app's FTP when the Intervals.icu FTP changes, and one session recorded twice counted once, with a Telegram to delete the copy (§4.22) | MyWhoosh / TPV targets right, load not counted double |
-| `kom_switch.py` | The KOM agent's on/off switch: writes `state/kom_switch.json`, reads whether the two KOM units run, waits for the root path unit to follow | `/kom on` / `/kom off` from Telegram |
+| `kom_switch.py` | The KOM agent's start/pause/stop switch: writes `state/kom_switch.json` (`on`, `mode`), reads whether the two KOM units run, waits for the root path unit to follow | `/kom start` / `pause` / `stop` from Telegram |
+| `heal.py` | Self-heal: the Intervals.icu calendar against the pushed workouts, every new activity imported, reviewed, with best efforts, next session and Strava note, stuck database sessions, stopped timers, hangs; fixes what is safe, tells the rest, a fix needed more than twice a week = a bug (§4.23) | Quiet failures are found and mended within 10 minutes |
+| `watchdog.py` | sd_notify without a dependency: the systemd watchdog ping from the dashboard's and the bot's event loops (§4.23) | A hung process is restarted, not only a crashed one |
 | `evening.py` | 21:05: tomorrow locked and its workouts pushed to Intervals.icu, held back on a self-check problem; one Telegram line (§4.5c) | The session is on Intervals.icu without opening Telegram |
 | `selfcheck.py` | The self-check: today = lock, next session = plan, pins on their day and read right, no day-off training, no back-to-back hard days, no dropped test, workouts build, texts render, tomorrow's layout; read-only (§4.18) | Finds the disagreements the athlete used to report |
 | `replay.py` | Records a real day (every database answer + state files) and replays it offline at its own moment (§4.18) | Bugs are tested on the real day they happened |
@@ -1372,6 +1420,7 @@ Added on 2026-12-08, before a possible switch to MyWhoosh in February 2027:
 | `sync_gear.py` | 18:30: gear from Strava, Telegram for what's newly due; `--full`, `--link`, `--record` (§4.21) | Shoe and service reminders |
 | `kom_switch.py` | Runs as root from `ai-coach-kom-switch.path`: reads `state/kom_switch.json` (only true/false; a symlink is refused) and enables or disables `kom-api.service` + `kom-sync.timer` | The KOM agent on or off from Telegram |
 | `evening_plan.py` | 21:05: `core/evening.run`, the Telegram line with `--notify` (§4.5c) | Tomorrow on Intervals.icu the evening before |
+| `self_heal.py` | Every 10 min: runs the self-heal checks and fixes (§4.23); `--dry-run`, `--only`, `--notify` | Fixes quiet failures |
 | `self_check.py` | 21:00 and after every commit: runs the self-check, Telegram once per new problem/notice (`--notify`), records a problem day; `--record NAME` keeps today as a test day (§4.18) | Problems reach the coach's maintainer before the athlete |
 | `check_intervals_api.py` | One-request API health probe; alerts only on a state change | Run by the 15-min health timer |
 
@@ -1412,9 +1461,10 @@ Added on 2026-12-08, before a possible switch to MyWhoosh in February 2027:
 | `logrotate-ai-coach` | Copied to `/etc/logrotate.d/ai-coach`: weekly rotation for the logs of short-lived jobs (`intervals_health`, `health`, `backup`) and `sync-cron.log`, which Python's own daily rotation never rotates |
 | `pre-commit` | Git hook: runs `pytest tests` before every commit (`cp deploy/pre-commit .git/hooks/`) |
 | `post-commit` | Git hook: the self-check on the live plan after every commit, informational (`cp deploy/post-commit .git/hooks/`) |
+| `ai-coach-heal.service` / `.timer` | Every 10 min (:05): `scripts/self_heal.py --notify` (§4.23) |
 | `ai-coach-selfcheck.service` / `.timer` | 21:00 Bratislava time: `scripts/self_check.py --notify` (§4.18) |
 | `ai-coach-gear.service` / `.timer` | 18:30 Bratislava time: `scripts/sync_gear.py --notify` (§4.21) |
-| `ai-coach-kom-switch.path` / `.service` | Root: when `state/kom_switch.json` changes (`/kom on` / `/kom off`), `scripts/kom_switch.py` enables or disables `kom-api.service` + `kom-sync.timer` |
+| `ai-coach-kom-switch.path` / `.service` | Root: when `state/kom_switch.json` changes (`/kom start` / `pause` / `stop`), `scripts/kom_switch.py` enables (start, pause) or disables (stop) `kom-api.service` + `kom-sync.timer` |
 | `ai-coach-evening.service` / `.timer` | 21:05 Bratislava time: `scripts/evening_plan.py --notify` (§4.5c) |
 | `ai-coach-sync-check.service` / `.timer` | Nightly at 03:30: `import_garmin.py --days 15` (a failure doesn't stop the next step), then `check_intervals_sync.py --fix --notify` (last 15 days) |
 | `ai-coach-strava-names.service` / `.timer` | `sync_strava_names.py --notify` nightly at 04:15 |

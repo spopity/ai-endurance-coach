@@ -10,7 +10,7 @@ Telegram, by contrast, always delivers.)
   network back, a reload: the page keeps the job id until the answer is in).
 - A finished job is also written to state/chat_jobs/<id>.json, so its answer survives a restart of
   the dashboard; jobs older than KEEP_HOURS are dropped.
-- cancel(): the Stop button.
+- cancel(): the Stop button. A turn still running after MAX_MINUTES is stopped the same way.
 
 The dashboard runs as one process (app.py), so the running jobs live in memory.
 """
@@ -28,6 +28,7 @@ logger = logging.getLogger("AI_COACH_V1.chat_jobs")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATE_DIR = os.path.join(ROOT, "state", "chat_jobs")
 KEEP_HOURS = 48
+MAX_MINUTES = 15   # a turn still running after this long is stopped (2026-12-19, self-heal)
 
 
 class Job:
@@ -91,8 +92,14 @@ def get(job_id: str) -> Job | None:
 
 async def _run(job: Job, history, agent, local_only, use_claude):
     try:
-        async for event in stream_reply(job.message, history, agent, local_only, use_claude):
-            job.add(event)
+        async with asyncio.timeout(MAX_MINUTES * 60):   # a hung model call doesn't spin forever
+            async for event in stream_reply(job.message, history, agent, local_only, use_claude):
+                job.add(event)
+    except TimeoutError:
+        logger.error(f"Chat job {job.id} stopped after {MAX_MINUTES} min.")
+        job.add({"type": "final", "agent": "error",
+                 "content": f"No answer after {MAX_MINUTES} minutes - stopped. Please ask again."})
+        job.add({"type": "end"})
     except asyncio.CancelledError:
         job.add({"type": "final", "agent": "error", "content": "Stopped."})
         job.add({"type": "end"})

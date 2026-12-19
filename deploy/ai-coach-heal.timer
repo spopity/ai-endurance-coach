@@ -1,0 +1,10 @@
+[Unit]
+Description=Self-heal checks every 10 minutes (AI Coach v1)
+
+[Timer]
+# Offset from the Strava-notes timer (:00/:10...), so the two don't start together.
+OnCalendar=*:05/10
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

@@ -80,3 +80,16 @@ def test_stop_cancels_the_answer(fake_turn):
         return await take(job)
     events = asyncio.run(scenario())
     assert events[-1]["type"] == "end" and any(e.get("content") == "Stopped." for e in events)
+
+
+def test_a_turn_that_hangs_is_stopped_after_the_limit(fake_turn, monkeypatch):
+    """Self-heal (2026-12-19): a hung model call doesn't leave the chat spinning forever."""
+    monkeypatch.setattr(J, "MAX_MINUTES", 0.001)   # 60 ms
+
+    async def scenario():
+        fake_turn["open"] = asyncio.Event()           # never opened: the coach hangs
+        job = J.start("hello", [], None, False, True, "hang1")
+        return await take(job)
+    events = asyncio.run(scenario())
+    assert events[-1]["type"] == "end"
+    assert events[-2]["agent"] == "error" and "stopped" in events[-2]["content"]

@@ -4,4 +4,7 @@ Description=AI Coach v1 - apply the KOM agent's on/off switch (enable/disable ko
 [Service]
 # Root on purpose: it starts and stops two fixed units. The file only chooses on or off.
 Type=oneshot
+# A hung run is killed (and the unit marked failed, which the health check reports): a oneshot
+# has no time limit by default, and while it runs its timer can't start it again.
+TimeoutStartSec=2min
 ExecStart=/usr/bin/python3 -I /opt/ai-coach-v1/scripts/kom_switch.py

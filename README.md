@@ -383,7 +383,7 @@ activities and wellness and refreshes the profile. Schedule it with cron:
 
 ```bash
 crontab -e
-*/30 * * * * curl -s -X POST http://localhost:8000/sync-data >> /opt/ai-coach-v1/logs/sync-cron.log 2>&1
+*/30 * * * * curl -s --max-time 900 -X POST http://localhost:8000/sync-data >> /opt/ai-coach-v1/logs/sync-cron.log 2>&1
 ```
 
 The dashboard's Sync button and Telegram's `/sync` do the same on demand.
@@ -414,6 +414,7 @@ cd web && npm run dev     # Vite dev server; proxies /api to localhost:8000
 | `ai-coach-selfcheck.timer` | 21:00 (Europe/Bratislava - edit `OnCalendar` for your time zone): checks that every channel shows the same, sane plan; Telegram on a problem |
 | `ai-coach-gear.timer` | 18:30 (Europe/Bratislava): gear from Strava - running shoes, chain and tyres per bike; Telegram when something is due, `/gear` or the dashboard's Gear tab to record a change. Notifications are never sent 22:00-07:00 (held, then sent as one message) |
 | `ai-coach-evening.timer` | 21:05 (Europe/Bratislava): locks tomorrow's plan and sends its workouts to Intervals.icu, so the session is on the calendar (and the watch) the evening before; the morning check only makes it easier (amber asks first) |
+| `ai-coach-heal.timer` | Every 10 min: self-heal - the Intervals.icu calendar against the pushed workouts (duplicates removed, failed pushes redone), every new activity imported, reviewed, with its best efforts, next session and Strava note (a missing step re-run), stuck database sessions ended, stopped timers and hangs reported. A fix needed more than twice a week is reported as a bug instead. The dashboard and the bot also run under the systemd watchdog (restarted when their loop hangs) |
 
 The services run as an unprivileged system user `coach`, sandboxed so that they can
 only write `state/` and `logs/`. Create it and hand it those folders and read access to
@@ -440,6 +441,7 @@ sudo systemctl enable --now ai-coach-intervals-health.timer ai-coach-sync-check.
 sudo apt install postgresql-client-16   # pg_dump for the backup
 sudo mkdir -p /var/backups/ai-coach && sudo chown coach:coach /var/backups/ai-coach && sudo chmod 750 /var/backups/ai-coach
 sudo systemctl enable --now ai-coach-backup.timer ai-coach-health.timer ai-coach-selfcheck.timer ai-coach-evening.timer ai-coach-gear.timer
+sudo systemctl enable --now ai-coach-heal.timer
 sudo cp deploy/logrotate-ai-coach /etc/logrotate.d/ai-coach   # logs of the short-lived jobs
 # only if you set up Strava:
 sudo systemctl enable --now ai-coach-strava-notes.timer ai-coach-strava-names.timer

@@ -13,6 +13,9 @@ ProtectSystem=strict
 ProtectHome=yes
 ReadWritePaths=/opt/ai-coach-v1/state /opt/ai-coach-v1/logs /var/lib/coach
 Type=oneshot
+# A hung run is killed (and the unit marked failed, which the health check reports): a oneshot
+# has no time limit by default, and while it runs its timer can't start it again.
+TimeoutStartSec=30min
 WorkingDirectory=/opt/ai-coach-v1
 ExecStart=/opt/ai-coach-v1/venv/bin/python /opt/ai-coach-v1/scripts/sync_gear.py --notify
 StandardOutput=journal
