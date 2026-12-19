@@ -206,7 +206,12 @@ Every chat message goes through a LangGraph pipeline:
    including proposals and availability in a live chat turn), every built-in tool off, no settings or CLAUDE.md loaded, an empty
    working directory and its own config dir (`state/claude`). If the Claude call fails, the
    agent's own Gemini call answers with the same prompt and tools, prefixed with a
-   one-line note (`claude_or_gemini`).
+   one-line note (`claude_or_gemini`). The other way round - the chat set to Gemini, and background
+   jobs (workout review, notes, the interval matcher, the pinned-session converter) - a Gemini credits
+   or quota error (402/429, RESOURCE_EXHAUSTED) switches to Claude with the same prompt and tools
+   (`gemini_or_claude`, `core/llm.write_text`), and `state/gemini_down.json` keeps every process on
+   Claude for the next 60 min (`GEMINI_DOWN_MIN`) before Gemini is tried again. Other Gemini errors
+   still fail as before.
 
 ### 4.2 The AI Coach's rules (`agents/ai_coach.py`)
 
@@ -756,6 +761,10 @@ Every 10 minutes the timer looks for activities of **any type** that are at leas
   two sentences of the same kind from the facts (`write_comment`). The comment never says what
   comes next (that is on the dashboard and Telegram), but the timer still triggers the
   next-session decision. A review rewritten later (the RPE came in) doesn't re-post the note.
+  When Gemini fails (its prepaid credits ran out on 19.12.2026) the same prompt goes to Claude
+  (`core/llm.write_text`, flat-rate subscription, no tools). If neither answers, the facts are posted
+  alone and the note stays pending (`has_comment`: no blank line before the signature): the timer
+  adds the comment once a model answers, within the 2 days, without re-posting facts-only notes.
 - **The 🎯 line:** the session type, and the planned type ("Threshold run", "VO2max") when it was
   done from a pushed workout. Rides add Intervals.icu's detected intervals. Runs don't, because
   that detection misses heart-rate reps; they show the time in HR Z3+ ("16m30s Z4 + 6m28s Z3 HR")
@@ -783,7 +792,9 @@ its plan and how it fits the week, the block and the goals - or what to be aware
 - **Facts from code:** the Strava note's facts block and context, `planned_for(a, hint=False)`,
   the athlete's RPE / legs, and `checks()`: compliance of the pushed workout (tests excepted),
   IF above Zone 2 or quality zones on an easy ride, HR drift over 5% (judged lightly on quality),
-  an easy run with quality HR time, RPE 9+ outside a test, heavy/sore legs.
+  an easy run with quality HR time, RPE 9+ outside a test, heavy/sore legs; and a fitness test's
+  verdict (`test_checks`, from `fitness_tests` - the session is analysed first if the 30-min sync
+  hasn't yet), so an unusable test is never praised (the 18.12.2026 CS test was).
 - **The coach** (`ai_coach`, with its full context) answers two lines: `Verdict: good|note|watch`
   and one or two sentences. It never names or changes the next session.
 - **Stored** on the activity (`review`, `review_level`, `review_at`, migration 023). The
@@ -1306,8 +1317,9 @@ marathon's time, why a session was "73%", or what it had said a week before.
   planned workout (the Intervals.icu event the activity is paired with, or the day's only workout of
   that sport; from Nov 2026), its steps with repeats expanded, and lays it over the effort second by
   second (speed for a run, power for a ride, heart rate otherwise):
-  - **Gemini** (`session_aligner`, temperature 0) reads the steps and a 10-s profile and says where
-    each step really started and ended.
+  - **Gemini** (`session_aligner`, temperature 0; Claude when Gemini fails) reads the steps and a 10-s
+    profile and says where each step really started and ended - asked only when the code candidates
+    score under `AI_BELOW` 0.85 (one call cost ~$0.09; most sessions score 0.9-1.0 without it).
   - **Code** does the same on its own: all work steps placed together (dynamic programming on a 5-s
     grid), each scored by how far its effort stands above the session's easy level times its length,
     with a penalty for gaps far from the plan's.
@@ -1412,7 +1424,7 @@ marathon's time, why a session was "73%", or what it had said a week before.
 | `weather.py` | Open-Meteo geocoding, forecast and 5-year climatology | Race-day conditions for pacing and fuelling |
 | `training_weather.py` | Training weather: outside or trainer, the best window, the kit; the weekend long ride moved to the better day (§4.20) | Sessions fit the weather without changing the locked plan |
 | `llm.py` | LLM factories: `local_llm` (Ollama `qwen3:8b`, thinking off, 8k context, 30 min keep-alive) and `gemini_llm` (`gemini-pro-latest`), each tagged with the component using it | One local model for everything (the GPU never reloads); every LLM call is logged |
-| `claude_agent.py` | `claude_or_gemini` / `ask_claude`: answers one agent's question with Claude Code (Claude Agent SDK) on the subscription - the agent's own prompt, the tools it passes as an in-process MCP server, no built-in tools, settings or CLAUDE.md; logged to `api_calls` as `claude` (cost 0) | The default chat model, with Gemini as fallback |
+| `claude_agent.py` | `claude_or_gemini` / `gemini_or_claude` / `ask_claude`: answers one agent's question with Claude Code (Claude Agent SDK) on the subscription - the agent's own prompt, the tools it passes as an in-process MCP server, no built-in tools, settings or CLAUDE.md; logged to `api_calls` as `claude` (cost 0) | The default chat model, with Gemini as fallback |
 | `api_log.py` | Records every outgoing call into `api_calls`: LangChain usage callback (tokens, cost estimate, price table), `requests` hook for HTTP services, `trigger()` reason tags | Source data for the System page and Gemini cost tracking |
 | `usage.py` | Aggregates `api_calls` for `/api/usage`: totals, timeline, cost projection, components, flows, busy hours, recent calls | Feeds the dashboard's System page |
 | `chat.py` | Shared front-end helpers: `ask_supervisor` (async/sync), SSE `stream_reply`, `run_sync`, agent display names | The web UI, Telegram and timers talk to the graph the same way |
@@ -1477,7 +1489,7 @@ marathon's time, why a session was "73%", or what it had said a week before.
 | `backfill_strava_history.py` | One-time: uploads Strava-only activities to Intervals.icu (TCX from streams), links double recordings, re-imports the DB; re-runnable, report in `state/strava_backfill_report.txt` | Run once by hand (2026-10-11) |
 | `check_intervals_sync.py` | Reconciliation of activities and wellness over the last 15 days (`--days N`, `--full`), `--fix`, `--notify` | Run by the nightly sync-check timer |
 | `backup.py` | Nightly encrypted backup: `pg_dump` (custom format) and `state/`, AES-256 with `BACKUP_PASSPHRASE`, each verified by decrypting and reading it back, into `/var/backups/ai-coach` (14 daily + 8 weekly), then mirrored to the NAS over SMB (`smbprotocol`; `NAS_*` in `.env`, folder `<NAS_SHARE>/ai-coach`, each upload read back and SHA-256-checked; SMB 3 encryption when offered, else a signed SMB 2 session - the files are encrypted anyway); `--nas-only` re-mirrors; restore steps in its docstring | Data survives losing the container, the database or the whole server |
-| `check_health.py` | Hourly: any service with 3+ failures making half its calls in 3 h, any credits/billing/login error, a backup (or its NAS copy) older than 30 h, no Garmin HRV for 2 days, a failed ai-coach unit, device gaps (§4.16, their own message); Telegram on new problems and on recovery | Fallbacks no longer hide outages (e.g. Gemini credits running out) |
+| `check_health.py` | Hourly: any service with 3+ failures making half its calls in 3 h, any credits/billing/login error, a backup (or its NAS copy) older than 30 h, no Garmin HRV for 2 days, a failed ai-coach unit, device gaps (§4.16, their own message); Telegram on new problems and on recovery (an API problem is resolved only by a successful call after its last failure, `still_failing` - not by failures ageing out of the 3 h) | Fallbacks no longer hide outages (e.g. Gemini credits running out) |
 | `sync_gear.py` | 18:30: gear from Strava, Telegram for what's newly due; `--full`, `--link`, `--record` (§4.21) | Shoe and service reminders |
 | `kom_switch.py` | Runs as root from `ai-coach-kom-switch.path`: reads `state/kom_switch.json` (only true/false; a symlink is refused) and enables or disables `kom-api.service` + `kom-sync.timer` | The KOM agent on or off from Telegram |
 | `evening_plan.py` | 21:05: `core/evening.run`, the Telegram line with `--notify` (§4.5c) | Tomorrow on Intervals.icu the evening before |

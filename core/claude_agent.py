@@ -162,3 +162,22 @@ def claude_or_gemini(component: str, system_prompt: str, tools: list[BaseTool], 
     except Exception as e:
         logger.warning(f"{component}: Claude failed ({e}) - answering with Gemini instead.", exc_info=True)
         return FALLBACK_NOTE + gemini()
+
+
+def gemini_or_claude(component: str, system_prompt: str, tools: list[BaseTool], prior: list[BaseMessage],
+                     question: str, gemini: Callable[[], str]) -> str:
+    """Answers with `gemini()` (the chat set to Gemini, and background jobs); when Gemini's credits or quota
+    have run out - now, or within the last hour (core/llm.gemini_down) - with Claude, same prompt and tools."""
+    from core.llm import QUOTA, _mark_gemini_down, gemini_down
+    if not gemini_down():
+        try:
+            return gemini()
+        except Exception as e:
+            if not (QUOTA.search(str(e)) and configured()):
+                raise
+            _mark_gemini_down(str(e))
+            logger.warning(f"{component}: Gemini credits/quota ran out - answering with Claude.")
+    elif not configured():
+        return gemini()
+    return ask_claude(component, system_prompt, tools, prior, question)
+

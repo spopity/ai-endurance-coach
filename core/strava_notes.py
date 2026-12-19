@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 from core import strava
 from core.api_log import trigger
 from core.db import get_connection
-from core.llm import gemini_llm
+from core.llm import write_text
 from core.overview import query
 from core.focus import get_focus
 from core.next_session import get_or_decide, session_line
@@ -66,6 +66,9 @@ What was planned for this session: {planned}
 
 More context:
 {context}{private}{athlete_notes}"""
+
+WRITER_SYSTEM = ("You write the short, public coach comment for a Strava activity description. "
+                 "Answer with the comment text only.")
 
 PRIVATE = """
 
@@ -118,10 +121,13 @@ def load_activity(external_id: str) -> dict | None:
 
 
 def pending_activities() -> list[dict]:
-    """Fresh activities (any type) that haven't had a note posted (or skipped) yet, oldest first."""
+    """Fresh activities (any type) that haven't had a note posted (or skipped) yet, oldest first - and fresh
+    notes posted with the facts only (no model reachable then), so the comment is added when one is."""
     rows = query("""
         SELECT external_id FROM activities
-        WHERE superseded_by IS NULL AND strava_note_at IS NULL
+        WHERE superseded_by IS NULL
+          AND (strava_note_at IS NULL                                  -- not posted yet
+               OR (strava_note IS NOT NULL AND strava_note NOT LIKE E'%%\n\n%%'))  -- posted without the comment
           AND moving_time_sec >= %s AND start_time >= now() - %s * interval '1 day'
           AND created_at <= now() - %s * interval '1 minute'
         ORDER BY start_time;
@@ -303,12 +309,10 @@ Answer with the public text only."""
 def public_comment(review: str, facts: str, notes: str | None = None) -> str | None:
     """The coach's private review (core/workout_review.py), reworded for the public Strava description."""
     try:
-        llm = gemini_llm("strava_note_writer", temperature=0.6)
         extra = ATHLETE_NOTES.format(notes=notes.strip()) if notes and notes.strip() else ""
-        content = llm.invoke(PUBLIC_PROMPT.format(review=review, facts=facts, athlete_notes=extra)).content
-        if isinstance(content, list):
-            content = "".join(p.get("text", "") if isinstance(p, dict) else str(p) for p in content)
-        return " ".join(str(content).split()) or None
+        content = write_text("strava_note_writer", PUBLIC_PROMPT.format(
+            review=review, facts=facts, athlete_notes=extra), 0.6, WRITER_SYSTEM)
+        return " ".join(content.split()) or None
     except Exception as e:
         logger.warning(f"Public rewording of the review failed: {e}")
         return None
@@ -316,17 +320,20 @@ def public_comment(review: str, facts: str, notes: str | None = None) -> str | N
 
 def write_comment(facts: str, context: str, notes: str | None = None, planned: str | None = None) -> str | None:
     try:
-        llm = gemini_llm("strava_note_writer", temperature=0.6)
         extra = ATHLETE_NOTES.format(notes=notes.strip()) if notes and notes.strip() else ""
-        content = llm.invoke(COMMENT_PROMPT.format(
+        content = write_text("strava_note_writer", COMMENT_PROMPT.format(
             facts=facts, context=context, athlete_notes=extra, private=PRIVATE.format(readiness=_readiness()),
-            planned=planned or "nothing specific was planned - treat it as a bonus session and judge it on its own")).content
-        if isinstance(content, list):
-            content = "".join(p.get("text", "") if isinstance(p, dict) else str(p) for p in content)
-        return " ".join(str(content).split()) or None
+            planned=planned or "nothing specific was planned - treat it as a bonus session and judge it on its own"),
+            0.6, WRITER_SYSTEM)
+        return " ".join(content.split()) or None
     except Exception as e:
-        logger.warning(f"Gemini comment failed, posting facts only: {e}")
+        logger.warning(f"Comment failed (Gemini and Claude), posting facts only - retried later: {e}")
         return None
+
+
+def has_comment(note: str | None) -> bool:
+    """The facts block has no blank line; the coach's comment follows one."""
+    return bool(note) and "\n\n" in note
 
 
 def same_day_line(a: dict) -> str | None:
@@ -410,6 +417,8 @@ def post_note(a: dict, token: str, dry_run: bool = False) -> str:
         return f"{a['external_id']}: {OPT_OUT_TAG} - skipped"
 
     note = build_note(a)
+    if a["strava_note"] and not has_comment(note):
+        return f"{a['external_id']}: still no comment (no model reachable) - will retry"
     if dry_run:
         return (f"{a['external_id']} -> Strava {strava_id} (dry run). New description:\n"
                 f"{merge_description(current, a['strava_note'], note)}")

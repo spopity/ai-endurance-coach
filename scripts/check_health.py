@@ -68,6 +68,18 @@ def check_services() -> dict:
     return out
 
 
+def still_failing(key: str) -> bool:
+    """An API problem (errors:/auth:) is resolved only by a successful call after its last failure - failures
+    ageing out of WINDOW with no call since (Gemini credits ran out, 19.12.2026) aren't a fix."""
+    if not key.startswith(("errors:", "auth:")):
+        return False
+    service = key.split(":", 1)[1]
+    rows = query("""SELECT EXISTS (SELECT 1 FROM api_calls WHERE service = %s AND ok
+                                   AND ts > (SELECT coalesce(max(ts), '-infinity') FROM api_calls
+                                             WHERE service = %s AND NOT ok)) recovered;""", (service, service))
+    return not rows[0]["recovered"]
+
+
 def check_backup() -> dict:
     try:
         files = [os.path.join(BACKUP_DIR, n) for n in os.listdir(BACKUP_DIR) if n.startswith("db-") and n.endswith(".enc")]
@@ -141,6 +153,9 @@ def main() -> int:
             problems[f"check:{check.__name__}"] = f"health check {check.__name__} itself failed: {e}"
 
     before = load_state()
+    for k in before:
+        if k not in problems and still_failing(k):
+            problems[k] = before[k]
     new = {k: v for k, v in problems.items() if k not in before}
     fixed = [k for k in before if k not in problems]
     for k, v in problems.items():

@@ -475,11 +475,9 @@ def pinned_steps(text: str, sport: str) -> dict | None:
         return None
     result = None
     try:
-        from core.llm import gemini_llm
-        content = gemini_llm("workout_converter", temperature=0).invoke(
-            PIN_PROMPT.format(sport=sport, text=text, targets=targets, **fmt)).content
-        if isinstance(content, list):
-            content = "".join(p.get("text", "") if isinstance(p, dict) else str(p) for p in content)
+        from core.llm import write_text   # Gemini, Claude when Gemini fails
+        content = write_text("workout_converter", PIN_PROMPT.format(sport=sport, text=text, targets=targets, **fmt),
+                             0, "Answer with the JSON only.")
         raw = re.sub(r"^```(?:json)?\s*|\s*```\s*$", "", str(content).strip())
         data = json.loads(raw)
         workout = str(data["workout"]).strip()

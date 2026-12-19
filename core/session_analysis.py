@@ -47,6 +47,7 @@ METHOD_VERSION = 1
 WORK_INTENSITY = 3.5      # a step at or above this (zone-like scale 1-7) is a work step
 AI_SECONDS_PER_LINE = 10  # the profile the model reads
 AI_MAX_LINES = 900
+AI_BELOW = 0.85           # the model is asked only when code matched the plan worse than this
 MIN_SCORE = 0.3           # below this neither matcher found the plan in the effort
 PLANNED_SINCE = date(2026, 11, 1)  # the first planned workout on Intervals.icu (paired from 23 Nov 2026)
 SETTLE_MIN = 20           # after import before a session is analysed (Intervals.icu pairs it first)
@@ -517,9 +518,9 @@ def _profile(eff: list[float], hr: list[float] | None, every: int, effort_name: 
 
 
 def align_ai(steps: list[dict], eff: list[float], hr: list[float] | None, effort_name: str) -> list | None:
-    """Gemini lays the plan over a 10-s profile; None when it can't (no key, bad answer)."""
+    """Gemini (Claude if Gemini fails) lays the plan over a 10-s profile; None when it can't."""
     from core.api_log import trigger
-    from core.llm import gemini_llm
+    from core.llm import write_text
     every = max(AI_SECONDS_PER_LINE, math.ceil(len(eff) / AI_MAX_LINES))
     unit = {"speed": "speed m/s", "power": "power W", "heart rate": "heart rate bpm"}.get(effort_name, effort_name)
     step_lines = "\n".join(f"{i} {s['kind']} {s['sec']} {s.get('target') or '-'} {s['label'][:60]}"
@@ -528,7 +529,7 @@ def align_ai(steps: list[dict], eff: list[float], hr: list[float] | None, effort
                               profile=_profile(eff, hr, every, unit))
     try:
         with trigger("session_analysis"):
-            answer = gemini_llm("session_aligner", temperature=0).invoke(prompt).content
+            answer = write_text("session_aligner", prompt, 0, "Answer with the JSON only.")
     except Exception as e:
         logger.warning(f"AI alignment unavailable: {e}")
         return None
@@ -723,7 +724,7 @@ def analyze(external_id: str, use_ai: bool = True, streams: dict | None = None, 
     if steps and any(s["kind"] == "work" for s in steps):
         candidates = [("plan+code", refine(steps, align_code(steps, eff), eff)),
                       ("plan+clock", align_clock(steps, eff))]
-        if use_ai:
+        if use_ai and max(score(steps, s, eff) for _, s in candidates) < AI_BELOW:   # code didn't find it well
             ai = align_ai(steps, eff, ps.get("heartrate"), effort_name)
             if ai:
                 candidates.append(("plan+ai", refine(steps, ai, eff)))

@@ -15,6 +15,7 @@ activity (which posts a public rewording of it), by the Strava-notes timer, or b
 when it finds none. It is made again when the
 athlete's RPE arrives after it (stale()), or on request.
 """
+import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
@@ -142,6 +143,28 @@ def checks(a: dict, pushed: dict | None, rpe: int | None = None, legs: str | Non
     return out
 
 
+def test_checks(external_id: str) -> list[str]:
+    """A fitness test's verdict from code (core/fitness_tests.py), so the review never calls a test good
+    when it couldn't be used (18.12.2026: an invalid CS test was praised). The session is analysed now
+    if it hasn't been yet - the review can come before the 30-min analysis sync."""
+    from core import session_analysis
+    if session_analysis.stored(external_id) is None:
+        try:
+            session_analysis.analyze(external_id)
+        except Exception as e:
+            logger.warning(f"Session analysis of {external_id} failed: {e}")
+    out = []
+    for t in query("SELECT kind, valid, result, reason FROM fitness_tests WHERE external_id = %s;", (external_id,)):
+        name = {"cs": "CS test", "ramp": "Ramp test", "ftp20": "FTP test", "durability": "Durability test"}.get(
+            t["kind"], t["kind"])
+        if t["valid"]:
+            out.append(f"{name}: usable - result {json.dumps(t['result'])}.")
+        else:
+            out.append(f"{name}: NOT usable, so it gives no new number - {t['reason']}. Say so plainly; never "
+                       "call the test good or say it set new zones.")
+    return out
+
+
 def parse(answer: str) -> tuple[str, str] | None:
     """(level, text) from the coach's two lines, or None when it didn't answer in that shape."""
     m = re.search(r"review:\s*(.+)", answer, re.IGNORECASE | re.DOTALL)
@@ -171,7 +194,7 @@ def review(external_id: str) -> dict | None:
     prompt = REVIEW_PROMPT.format(
         facts=facts, context=context, feedback=feedback,
         planned=planned_for(a, hint=False) or "nothing specific - a bonus session; judge it on its own and by the week",
-        checks="\n".join(f"- {c}" for c in checks(a, pushed, rpe, legs)) or "- none")
+        checks="\n".join(f"- {c}" for c in checks(a, pushed, rpe, legs) + test_checks(external_id)) or "- none")
     try:
         with trigger("workout_review"):
             _, answer = ask_supervisor_sync(prompt, agent="ai_coach")

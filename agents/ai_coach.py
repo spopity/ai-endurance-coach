@@ -3,7 +3,7 @@ from typing import List, TypedDict
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.prebuilt import create_react_agent
 
-from core.claude_agent import claude_or_gemini
+from core.claude_agent import claude_or_gemini, gemini_or_claude
 from core.llm import gemini_llm
 from core.focus import get_focus
 from core.injury_checks import SLEEP_MIN_HOURS
@@ -156,5 +156,5 @@ def call_ai_coach(state: AgentState):
     if state.get("use_claude"):
         text = claude_or_gemini("ai_coach", system_prompt, tools, prior, question, gemini)
     else:
-        text = gemini()
+        text = gemini_or_claude("ai_coach", system_prompt, tools, prior, question, gemini)
     return {"messages": [AIMessage(content=text)]}

@@ -14,7 +14,7 @@ from typing import List, TypedDict
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.prebuilt import create_react_agent
 
-from core.claude_agent import claude_or_gemini
+from core.claude_agent import claude_or_gemini, gemini_or_claude
 from core.llm import gemini_llm
 from core.history import split_state
 from agents.tools import (
@@ -103,5 +103,5 @@ def call_racing(state: AgentState):
     if state.get("use_claude"):
         text = claude_or_gemini("racing_strategy", system_prompt, RACING_TOOLS, prior, question, gemini)
     else:
-        text = gemini()
+        text = gemini_or_claude("racing_strategy", system_prompt, RACING_TOOLS, prior, question, gemini)
     return {"messages": [AIMessage(content=text)]}

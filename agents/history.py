@@ -17,7 +17,7 @@ from langgraph.prebuilt import create_react_agent
 
 from core.history import split_state
 from core.history_query import data_coverage
-from core.claude_agent import claude_or_gemini
+from core.claude_agent import claude_or_gemini, gemini_or_claude
 from core.llm import gemini_llm
 from agents.tools import (
     activity_details_tool,
@@ -128,7 +128,7 @@ def call_history(state: AgentState):
     if state.get("use_claude"):
         text = claude_or_gemini("history_analyst", system_prompt, HISTORY_TOOLS, prior, question, gemini)
     else:
-        text = gemini()
+        text = gemini_or_claude("history_analyst", system_prompt, HISTORY_TOOLS, prior, question, gemini)
     return {"messages": [AIMessage(content=text)]}
 
 
