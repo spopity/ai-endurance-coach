@@ -682,6 +682,7 @@ async def sync_today_message(bot, chat_data: dict) -> bool:
         message_id = (await _send_or_edit(bot, m["chat_id"], text, markup)).message_id
     await asyncio.to_thread(today_plan.set_message, m["chat_id"], message_id, plan["version"])
     last = plan["history"][-1]
+    removed = await asyncio.to_thread(workouts.remove_dropped, _local_today())   # a dropped session leaves the watch too
     day = await asyncio.to_thread(workouts.for_day, _local_today())
     now = ", ".join(f"{w['name'].replace(' (AI coach)', '')}"
                     + (f" {w['moving_time_sec'] // 60} min" if w.get("moving_time_sec") else "")
@@ -689,6 +690,7 @@ async def sync_today_message(bot, chat_data: dict) -> bool:
     changed = [w for w in day["workouts"] if w.get("changed")]
     await bot.send_message(
         m["chat_id"], f"🔄 Today's plan changed - {last['reason']}.\nNow: {now}."
+        + "".join(f"\n{line}" for line in removed)
         + ("\nTap Update on the morning message to send it to your watch." if changed else "")
         + "\n(The morning message is updated.)", reply_to_message_id=message_id)
     logger.info(f"Today's plan message updated to v{plan['version']}.")

@@ -3,14 +3,19 @@ Self-healing (2026-12-19, the athlete's request): checks that find what has quie
 fix what is safe to fix, every 10 minutes (scripts/self_heal.py, ai-coach-heal.timer).
 
 What it checks, and what it does:
-- The Intervals.icu calendar (today and tomorrow) against the workouts we pushed (core/workouts.py):
+- The Intervals.icu calendar (yesterday, today and tomorrow) against the workouts we pushed
+  (core/workouts.py):
   - a workout deleted there: marked skipped here (as the Remove button does), so no later update
     quietly puts it back; you're told;
   - the same workout there twice: the extra copies deleted;
   - our workout there with a new event id (re-created): followed;
   - a push that failed - today's queued workout after the morning check, tomorrow's after the 21:05
     evening lock: pushed again;
-  - our workout there that the plan no longer has: you're told (nothing deleted).
+  - a workout the day's locked plan dropped (a skip, a changed availability), not done and not paired
+    with an activity there: deleted, and you're told (2026-12-19: a skipped gym session stayed on
+    Intervals.icu; core/workouts.remove_dropped now does it when the plan changes - this is the net);
+  - our workout there that the plan no longer has, on a day without a lock: you're told (nothing
+    deleted).
 - After a new activity: it is in the database, has its Last workout review, its best efforts
   (core/bests.py), its next session and its Strava note. A missing step is run again.
 - Stuck work: a database session idle inside a transaction for 10+ min (it can hold locks) is
@@ -198,10 +203,14 @@ def _label(w: dict) -> str:
     return (w.get("name") or w.get("title") or w.get("kind") or "?").replace(" (AI coach)", "")
 
 
+def _when(day: date, today: date) -> str:
+    return {-1: "yesterday", 0: "today", 1: "tomorrow"}.get((day - today).days, day.isoformat())
+
+
 def check_calendar(run: Run, today: date, fetch=_calendar):
-    """Today and tomorrow: what we think is on Intervals.icu against what is there."""
+    """Yesterday, today and tomorrow: what we think is on Intervals.icu against what is there."""
     from core import workouts
-    for day in (today, today + timedelta(days=1)):
+    for day in (today - timedelta(days=1), today, today + timedelta(days=1)):
         events = fetch(day)
         run.checked.append(f"calendar {day}")
         state = workouts._load(day)
@@ -209,7 +218,7 @@ def check_calendar(run: Run, today: date, fetch=_calendar):
         by_kind: dict[str, list[dict]] = {}
         for e in events:
             by_kind.setdefault(e["external_id"].removeprefix(f"aicoach-{day.isoformat()}-"), []).append(e)
-        when = "today" if day == today else "tomorrow"
+        when = _when(day, today)
 
         for kind, evs in by_kind.items():   # the same workout there twice
             if len(evs) < 2:
@@ -256,7 +265,47 @@ def check_calendar(run: Run, today: date, fetch=_calendar):
                        f"{_label(w)} ({when}) is no longer on Intervals.icu - deleted there? Marked as skipped here, "
                        "so nothing puts it back by itself. /workout pushes it again.", mark_skipped)
 
-        _check_failed_pushes(run, day, today, stored, by_kind)
+        _check_dropped(run, day, today, stored, by_kind)
+        if day >= today:
+            _check_failed_pushes(run, day, today, stored, by_kind)
+
+
+def _done_sports(day: date) -> set[str]:
+    from core.schedule import SPORT, _done
+    return {SPORT[x["kind"]] for x in _done(day, day)}
+
+
+def _check_dropped(run: Run, day: date, today: date, stored: dict, by_kind: dict):
+    """A pushed workout the day's lock no longer has, not done: deleted on Intervals.icu. Only with a
+    lock (the decision on record - not a plan that may just be rebuilding), and never one Intervals.icu
+    paired with an activity."""
+    from core import today as today_plan
+    from core import workouts
+    lock = today_plan.load(day)
+    if not lock or lock.get("sessions") is None:
+        return
+    changed_at = (lock.get("history") or [{}])[-1].get("at") or lock.get("decided_at")
+    if changed_at and run.now - datetime.fromisoformat(changed_at) < timedelta(minutes=PUSH_GRACE_MIN):
+        return   # just changed: the bot removes it with its "plan changed" message (workouts.remove_dropped)
+    locked = {s["kind"] for s in lock["sessions"]}
+    candidates = [(k, w) for k, w in stored.items() if w.get("status") == "pushed" and k not in locked
+                  and any(e["id"] == w.get("event_id") and not e.get("paired_activity_id") for e in by_kind.get(k, []))]
+    if not candidates:
+        return
+    done = _done_sports(day)
+    for kind, w in candidates:
+        if w.get("sport") in done:
+            continue
+
+        def drop(kind=kind, event_id=w["event_id"], day=day):
+            _delete_event(event_id)
+            s = workouts._load(day)
+            s["workouts"].pop(kind, None)
+            workouts._save(s)
+        if run.repair("calendar.dropped", f"{day}/{kind}",
+                      f"{_label(w)} ({_when(day, today)}) was dropped from the plan but still on Intervals.icu - "
+                      "removed there.", drop):
+            by_kind.pop(kind, None)
 
 
 def _check_failed_pushes(run: Run, day: date, today: date, stored: dict, by_kind: dict):
@@ -266,6 +315,8 @@ def _check_failed_pushes(run: Run, day: date, today: date, stored: dict, by_kind
     from core import workouts
     now_local = run.now.astimezone(_tz())
     wanted = set()
+    if day < today:
+        return
     if day == today:
         path = workouts._morning_file(today)
         if os.path.exists(path) and time.time() - os.path.getmtime(path) >= PUSH_GRACE_MIN * 60 \
@@ -281,7 +332,7 @@ def _check_failed_pushes(run: Run, day: date, today: date, stored: dict, by_kind
     plan_day = workouts.for_day(day)
     if plan_day["date"] != day.isoformat():
         return
-    when = "today" if day == today else "tomorrow"
+    when = _when(day, today)
     for w in plan_day["workouts"]:
         if not w.get("in_plan") or w.get("done") or w["status"] not in wanted or by_kind.get(w["kind"]):
             continue

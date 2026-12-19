@@ -818,9 +818,9 @@ def morning_sync(today: date | None = None) -> list[str]:
 
 
 def send_changed(today: date) -> list[str]:
-    """Pushes today's queued workouts and updates the pushed ones whose workout changed (same
-    event). Returns one line per workout sent."""
-    out = []
+    """Pushes today's queued workouts, updates the pushed ones whose workout changed (same
+    event) and removes the ones the plan dropped (remove_dropped). Returns one line per workout."""
+    out = remove_dropped(today)
     day = for_day(today)
     if day["date"] != today.isoformat():
         return out
@@ -836,6 +836,31 @@ def send_changed(today: date) -> list[str]:
             except Exception as e:
                 logger.warning(f"Morning push of {w['kind']} failed: {e}")
                 out.append(f"⚠️ {w['name']} - couldn't reach Intervals.icu ({e}); push it by hand")
+    return out
+
+
+def remove_dropped(d: date) -> list[str]:
+    """Workouts on Intervals.icu that day `d`'s plan dropped (a skip, a changed availability, red,
+    illness) - not done - are deleted there, so the calendar and the watch follow the plan
+    (2026-12-19: a gym session skipped by an availability change stayed on Intervals.icu). A day
+    with a lock only drops what its lock no longer has. Returns one line per workout removed."""
+    from core import today as today_plan
+    out = []
+    day = for_day(d)
+    if day["date"] != d.isoformat():
+        return out
+    lock = today_plan.load(d)
+    locked = {s["kind"] for s in lock["sessions"]} if lock else None
+    for w in day["workouts"]:
+        if w["status"] != "pushed" or w.get("in_plan") or w.get("done") or (locked is not None and w["kind"] in locked):
+            continue
+        try:
+            remove(d.isoformat(), w["kind"])
+            out.append(f"🗑 {w['name'].replace(' (AI coach)', '')} - no longer planned, removed from Intervals.icu")
+        except Exception as e:
+            logger.warning(f"Removing dropped {w['kind']} for {d} failed: {e}")
+            out.append(f"⚠️ {w['name'].replace(' (AI coach)', '')} is no longer planned but still on Intervals.icu "
+                       f"({e}) - remove it there")
     return out
 
 

@@ -448,3 +448,20 @@ def test_pinned_gym_add_on_keeps_its_minutes():
     w = W.build_workout(session("gym_upper", "Gym - light full body: 30 min, 2 sets", "gym", hard=False, pinned=True)
                         | {"title": "Gym - light full body"}, DAY, WEEK)
     assert w["name"] == "Gym - light full body" and w["moving_time_sec"] == 30 * 60
+
+
+def test_remove_dropped_deletes_what_the_lock_dropped_not_what_was_done(monkeypatch):
+    """2026-12-19: a gym session skipped by an availability change stayed on Intervals.icu."""
+    from datetime import date as _date
+    from core import today as today_plan
+    from core import workouts as W
+    d = _date(2026, 12, 18)
+    monkeypatch.setattr(W, "for_day", lambda day: {"date": d.isoformat(), "workouts": [
+        {"kind": "gym_legs", "name": "Gym - heavy legs", "status": "pushed", "in_plan": False, "done": False},
+        {"kind": "run_test", "name": "CS test (AI coach)", "status": "pushed", "in_plan": True, "done": True},
+        {"kind": "ride", "name": "Ride (AI coach)", "status": "pushed", "in_plan": False, "done": False}]})
+    monkeypatch.setattr(today_plan, "load", lambda day=None: {"sessions": [{"kind": "ride"}]})
+    removed = []
+    monkeypatch.setattr(W, "remove", lambda day, kind: removed.append(kind))
+    assert W.remove_dropped(d) == ["🗑 Gym - heavy legs - no longer planned, removed from Intervals.icu"]
+    assert removed == ["gym_legs"], "the done run stays, and the ride the lock still has stays"

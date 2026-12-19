@@ -1248,10 +1248,14 @@ Since 2026-12-19, the athlete's request: checks that find what has quietly gone 
 is safe to fix. Every 10 minutes (`ai-coach-heal.timer`, `--notify`); log `logs/heal.log`, state and
 the last result `state/heal/state.json`, every fix in `state/heal/repairs.jsonl`.
 
-- **The Intervals.icu calendar** (today and tomorrow) against the workouts we pushed
+- **The Intervals.icu calendar** (yesterday, today and tomorrow) against the workouts we pushed
   (`state/workouts/`): the same workout there twice → the extra copies deleted (ours only:
   `external_id` `aicoach-<date>-<kind>`); re-created under a new id → followed; deleted there →
   marked skipped here, as Remove does (otherwise the next Update would quietly put it back);
+  a workout the day's lock dropped (a skip, a changed availability), not done and not paired with an
+  activity, 15 min after the change → deleted there and told (2026-12-19: a gym session skipped by an
+  availability change on 12-18 stayed on Intervals.icu; `workouts.remove_dropped` now removes it when
+  the plan changes - with the bot's "plan changed" message and in the morning sync - and this is the net);
   today's queued workout 15 min after the morning check, or tomorrow's 15 min after the 21:05 evening
   lock, still not there → pushed again; ours there but no longer in the plan → told, never deleted.
 - **After a new activity:** every activity of the last 2 days on Intervals.icu is in the database

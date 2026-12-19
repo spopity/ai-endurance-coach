@@ -146,7 +146,7 @@ def test_calendar_in_step_does_nothing(monkeypatch):
 def test_failed_push_after_the_evening_lock_is_redone(monkeypatch):
     tomorrow = TODAY + timedelta(days=1)
     from core import today as today_plan
-    monkeypatch.setattr(today_plan, "load", lambda d=None: {"evening": {"at": "2026-12-19T21:05+01:00"}}
+    monkeypatch.setattr(today_plan, "load", lambda d=None: {"evening": {"at": "2026-12-19T21:05+01:00"}, "sessions": [{"kind": "easy_run"}]}
                         if d == tomorrow else None)
     monkeypatch.setattr(workouts, "for_day", lambda d: {"date": d.isoformat(), "workouts": [
         {"kind": "easy_run", "name": "Easy run (AI coach)", "status": "draft", "in_plan": True},
@@ -166,7 +166,7 @@ def test_failed_push_after_the_evening_lock_is_redone(monkeypatch):
 def test_no_push_before_the_evening_lock_or_its_grace(monkeypatch):
     tomorrow = TODAY + timedelta(days=1)
     from core import today as today_plan
-    monkeypatch.setattr(today_plan, "load", lambda d=None: {"evening": {"at": "2026-12-19T21:05+01:00"}}
+    monkeypatch.setattr(today_plan, "load", lambda d=None: {"evening": {"at": "2026-12-19T21:05+01:00"}, "sessions": [{"kind": "easy_run"}]}
                         if d == tomorrow else None)
     monkeypatch.setattr(workouts, "for_day", lambda d: pytest.fail("the plan isn't needed"))
     r = heal.Run(datetime(2026, 12, 19, 20, 10, tzinfo=timezone.utc), state={})   # 21:10 local: 5 min after
@@ -261,3 +261,47 @@ def test_watchdog_pings_systemd(tmp_path, monkeypatch):
     assert watchdog.interval() is None, "the watchdog is for another process"
     monkeypatch.delenv("NOTIFY_SOCKET")
     assert not watchdog.notify("WATCHDOG=1")
+
+
+# --- 2026-12-19: a skipped gym session stayed on Intervals.icu ---
+
+def lock(day: date, kinds: list[str], at: str = "2026-12-18T17:35+01:00") -> dict:
+    return {"date": day.isoformat(), "sessions": [{"kind": k} for k in kinds],
+            "history": [{"at": at, "sessions": ""}]}
+
+
+def test_a_workout_the_lock_dropped_is_removed_from_intervals_even_yesterday(monkeypatch):
+    """12-18: an availability change made the day Rest after the CS test; the pushed gym session stayed
+    on Intervals.icu. The CS test, done and paired, stays."""
+    yesterday = TODAY - timedelta(days=1)
+    from core import today as today_plan
+    monkeypatch.setattr(today_plan, "load", lambda d=None: lock(yesterday, []) if d == yesterday else None)
+    monkeypatch.setattr(heal, "_done_sports", lambda d: {"run"})
+    stored(yesterday, gym_legs={"status": "pushed", "event_id": 76, "sport": "gym", "name": "Gym - heavy legs"},
+           run_test={"status": "pushed", "event_id": 74, "sport": "run", "name": "CS test (AI coach)"})
+    cal = {yesterday: [ev(yesterday, "gym_legs", 76, "Gym - heavy legs"),
+                       {**ev(yesterday, "run_test", 74, "CS test (AI coach)"), "paired_activity_id": "i224367746"}]}
+    deleted = []
+    monkeypatch.setattr(heal, "_delete_event", deleted.append)
+    monkeypatch.setattr(workouts, "for_day", lambda d: pytest.fail("no plan needed for yesterday"))
+    r = run()
+    heal.check_calendar(r, TODAY, fetch=lambda d: cal.get(d, []))
+    assert deleted == [76]
+    left = workouts._load(yesterday)["workouts"]
+    assert "gym_legs" not in left and left["run_test"]["status"] == "pushed"
+    assert "Gym - heavy legs (yesterday) was dropped from the plan" in r.message()
+
+
+def test_a_dropped_workout_waits_while_the_change_is_fresh_and_never_without_a_lock(monkeypatch):
+    from core import today as today_plan
+    stored(TODAY, gym_legs={"status": "pushed", "event_id": 76, "sport": "gym"})
+    cal = {TODAY: [ev(TODAY, "gym_legs", 76)]}
+    monkeypatch.setattr(heal, "_done_sports", lambda d: set())
+    monkeypatch.setattr(heal, "_delete_event", lambda e: pytest.fail("not deleted"))
+    monkeypatch.setattr(workouts, "for_day", lambda d: {"date": d.isoformat(), "workouts": [
+        {"kind": "gym_legs", "status": "pushed", "in_plan": True}]})
+    monkeypatch.setattr(today_plan, "load", lambda d=None: lock(TODAY, [], at="2026-12-19T10:55+01:00")
+                        if d == TODAY else None)                     # changed 5 min before NOW (11:00 local)
+    heal.check_calendar(run(), TODAY, fetch=lambda d: cal.get(d, []))
+    monkeypatch.setattr(today_plan, "load", lambda d=None: None)    # no lock: only the plan, which may be rebuilding
+    heal.check_calendar(run(), TODAY, fetch=lambda d: cal.get(d, []))
