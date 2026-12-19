@@ -203,29 +203,105 @@ def load_recent_activities(conn, limit: int = 5) -> list[dict]:
         return rows
 
 
-def search_historical_activities(sport_type: str, min_distance_meters: float = 0) -> str:
-    """Searches the athlete's entire history for specific lifetime achievements.
-    Kept as a plain function (not a method) so it can be wrapped as an agent
-    tool the same way the old system did.
-    """
+RACE_NAME = r"\m(race|racing|marathon|maraton|half|semi|parkrun|crono|time trial|tt|gran fondo|granfondo)\M|\mpr\M"
+SEARCH_SORTS = {"date": "start_time DESC", "distance": "distance_m DESC NULLS LAST",
+                "duration": "moving_time_sec DESC NULLS LAST", "load": "training_load DESC NULLS LAST",
+                "pace": "(moving_time_sec / NULLIF(distance_m, 0)) ASC NULLS LAST",
+                "power": "COALESCE(normalized_power_w, avg_power_w) DESC NULLS LAST"}
+
+
+def _hms(sec) -> str:
+    sec = int(round(sec or 0))
+    return f"{sec // 3600}:{sec % 3600 // 60:02d}:{sec % 60:02d}" if sec >= 3600 else f"{sec // 60}:{sec % 60:02d}"
+
+
+def _pace_txt(sec_per_km) -> str:
+    sec = int(round(sec_per_km))
+    return f"{sec // 60}:{sec % 60:02d}/km"
+
+
+def search_historical_activities(sport_type: str = "", min_distance_meters: float = 0, start_date: str | None = None,
+                                 end_date: str | None = None, name_contains: str | None = None,
+                                 races_only: bool = False, sort: str = "date", limit: int = 10) -> str:
+    """The athlete's whole history: each match with its name, date, distance, moving time, pace (runs),
+    heart rate, power, load, the planned workout and whether it was a race (the race flag, or a name
+    like 'marathon', 'race', 'half', 'parkrun')."""
+    if sort not in SEARCH_SORTS:
+        return f"sort must be one of {', '.join(SEARCH_SORTS)}."
+    limit = max(1, min(int(limit or 10), 50))
+    where, params = ["superseded_by IS NULL"], []
+    if sport_type:
+        where.append("type ILIKE %s")
+        params.append(f"%{sport_type}%")
+    if min_distance_meters:
+        where.append("distance_m >= %s")
+        params.append(min_distance_meters)
+    try:
+        if start_date:
+            where.append("start_time >= %s")
+            params.append(date.fromisoformat(start_date))
+        if end_date:
+            where.append("start_time < %s")
+            params.append(date.fromisoformat(end_date) + timedelta(days=1))
+    except ValueError:
+        return "Dates must be YYYY-MM-DD."
+    if name_contains:
+        where.append("(name ILIKE %s OR name_before_strava ILIKE %s OR planned_name ILIKE %s)")
+        params += [f"%{name_contains}%"] * 3
+    race_sql = f"(race OR name ~* '{RACE_NAME}' OR COALESCE(name_before_strava, '') ~* '{RACE_NAME}')"
+    if races_only:
+        where.append(race_sql)
     conn = get_connection()
     try:
         with conn.cursor() as cur:
-            cur.execute("""
-                SELECT start_time, type, distance_m, moving_time_sec
-                FROM activities
-                WHERE type ILIKE %s AND distance_m >= %s AND superseded_by IS NULL
-                ORDER BY start_time DESC;
-            """, (f"%{sport_type}%", min_distance_meters))
+            cur.execute(f"""
+                SELECT external_id, start_time, type, name, planned_name, distance_m, moving_time_sec,
+                       total_elevation_gain_m, avg_hr, max_hr, avg_power_w, normalized_power_w, training_load,
+                       planned_load, compliance_pct, rpe, race, {race_sql} AS is_race,
+                       COALESCE((raw_payload->>'max_speed')::float, 0) > 15
+                           AND distance_m / NULLIF(moving_time_sec, 0) >= 4 AND type ILIKE '%%run%%' AS not_a_run,
+                       count(*) OVER () AS total
+                FROM activities WHERE {" AND ".join(where)}
+                ORDER BY {SEARCH_SORTS[sort]} LIMIT %s;
+            """, (*params, limit))
             rows = cur.fetchall()
-            if not rows:
-                return "No activities found matching that criteria."
-            formatted = "Found historical activities:\n"
-            for row in rows[:3]:
-                date_str = row["start_time"].strftime("%Y-%m-%d")
-                dist_km = round(row["distance_m"] / 1000, 2) if row["distance_m"] else 0
-                formatted += f"- {date_str}: {row['type']}, {dist_km} km\n"
-            return formatted
+        if not rows:
+            return "No activities found matching that criteria."
+        out = [f"Found {rows[0]['total']} activities (showing {len(rows)}, sorted by {sort}):"]
+        for r in rows:
+            parts = [f"{r['start_time']:%Y-%m-%d %H:%M}", r["type"], f"'{r['name']}'"]
+            if r["planned_name"] and r["planned_name"] != r["name"]:
+                parts.append(f"(planned: {r['planned_name']})")
+            if r["race"]:
+                parts.append("[RACE]")
+            elif r["is_race"]:
+                parts.append("[race? by its name]")
+            if r["not_a_run"]:
+                parts.append("[vehicle speeds: probably a ride saved as a run]")
+            if r["distance_m"]:
+                parts.append(f"{r['distance_m'] / 1000:.2f} km")
+            if r["moving_time_sec"]:
+                parts.append(f"moving {_hms(r['moving_time_sec'])}")
+                if r["distance_m"] and r["type"] in ("Run", "TrailRun", "VirtualRun"):
+                    parts.append(f"pace {_pace_txt(r['moving_time_sec'] / r['distance_m'] * 1000)}")
+            if r["total_elevation_gain_m"]:
+                parts.append(f"+{r['total_elevation_gain_m']:.0f} m")
+            if r["avg_hr"]:
+                parts.append(f"HR {r['avg_hr']:.0f}/{r['max_hr'] or 0:.0f}")
+            if r["normalized_power_w"] or r["avg_power_w"]:
+                parts.append(f"power {r['avg_power_w'] or 0:.0f} W avg, NP {r['normalized_power_w'] or 0:.0f} W")
+            if r["training_load"] is not None:
+                load = f"load {r['training_load']:.0f}"
+                if r["planned_load"]:
+                    load += f" (planned {r['planned_load']:.0f})"
+                parts.append(load)
+            if r["compliance_pct"] is not None:
+                parts.append(f"compliance {r['compliance_pct']:.0f}%")
+            if r["rpe"]:
+                parts.append(f"RPE {r['rpe']}")
+            parts.append(f"id {r['external_id']}")
+            out.append("- " + ", ".join(parts))
+        return "\n".join(out)
     except Exception as e:
         logger.error(f"Database error in search_historical_activities: {e}", exc_info=True)
         return f"Database error: {str(e)}"
@@ -294,19 +370,169 @@ def _reformat_interval_summary(intervals: list) -> list:
     return [re.sub(r"(\d+)s", lambda m: _format_duration(int(m.group(1))), s) for s in intervals]
 
 
+def _interval_line(r: dict, run: bool) -> str:
+    parts = [f"{r['idx'] + 1}. {r['kind']}"]
+    if r.get("label"):
+        parts[0] += f" '{r['label']}'"
+    plan = f" (planned {_format_duration(r['planned_sec'])}" + (f", {r['target']}" if r.get("target") else "") + ")" \
+        if r.get("planned_sec") else ""
+    parts.append(f"{_format_duration(r['duration_sec'])}{plan} at {_format_duration(r['start_sec'])}")
+    if r.get("distance_m"):
+        parts.append(f"{r['distance_m']:.0f} m")
+    if run and r.get("pace_sec_per_km"):
+        parts.append(_pace_txt(r["pace_sec_per_km"]))
+    elif r.get("speed_mps") and not run:
+        parts.append(f"{r['speed_mps'] * 3.6:.1f} km/h")
+    if r.get("avg_power_w"):
+        parts.append(f"{r['avg_power_w']:.0f} W" + (f" (NP {r['np_w']:.0f})" if r.get("np_w") else ""))
+    if r.get("avg_hr"):
+        parts.append(f"HR {r['avg_hr']:.0f} avg / {r['max_hr']:.0f} max")
+    if r.get("avg_cadence"):
+        parts.append(f"cadence {r['avg_cadence']:.0f}")
+    return ", ".join(parts)
+
+
+def _session_lines(external_id: str, run: bool) -> list[str]:
+    """The real intervals (core/session_analysis.py; analysed now if it hasn't been yet), the in-session
+    numbers and a fitness test's result."""
+    from core import session_analysis
+    st = session_analysis.stored(external_id)
+    lines = []
+    if st:
+        how = {"plan+ai": "the planned workout laid over the effort (AI, checked by code)",
+               "plan+code": "the planned workout laid over the effort",
+               "efforts": "the clear efforts in the recording (no planned workout)"}.get(st["method"])
+        if st["intervals"] and how:
+            lines.append(f"Real intervals ({how} - not the watch's laps):")
+            lines += ["  " + _interval_line(r, run) for r in st["intervals"]]
+        elif st.get("note"):
+            lines.append(f"Intervals: none separate ({st['note']}).")
+        m = st.get("metrics") or {}
+        extra = []
+        if st.get("kj_total") is not None:
+            extra.append(f"work {st['kj_total']:.0f} kJ" + (f", {st['kj_before_work']:.0f} kJ before the first work interval"
+                                                         if st.get("kj_before_work") is not None else ""))
+        if st.get("steady_decoupling_pct") is not None:
+            extra.append(f"decoupling of the steady part only ({m.get('steady_stretch')}): {st['steady_decoupling_pct']}%")
+        if st.get("work_hr_drift_bpm") is not None:
+            extra.append(f"HR drift first->last rep ({m.get('reps_compared')}): {st['work_hr_drift_bpm']:+.0f} bpm")
+        if st.get("work_fade_pct") is not None:
+            extra.append(f"output first->last rep: {st['work_fade_pct']:+.1f}%")
+        if extra:
+            lines.append("Inside the session: " + "; ".join(extra))
+    from core.overview import query
+    for t in query("SELECT * FROM fitness_tests WHERE external_id = %s;", (external_id,)):
+        verdict = "usable" if t["valid"] else f"NOT usable: {t['reason']}"
+        lines.append(f"Fitness test ({t['kind']}): {verdict}. Result {json.dumps(t['result'])}, inputs {json.dumps(t['inputs'])}")
+    return lines
+
+
+def _payload_lines(raw: dict, row: dict) -> list[str]:
+    run = row["type"] in ("Run", "TrailRun", "VirtualRun")
+    lines = []
+    if row.get("planned_name"):
+        plan = f"Planned workout: '{row['planned_name']}'"
+        if row.get("planned_load") is not None:
+            plan += f", planned load {row['planned_load']:.0f} (done {row.get('training_load') or 0:.0f})"
+        if row.get("planned_moving_time_sec"):
+            plan += f", planned {_format_duration(row['planned_moving_time_sec'])}"
+        if row.get("compliance_pct") is not None:
+            plan += (f", compliance {row['compliance_pct']:.0f}% (Intervals.icu: done load / planned load - "
+                     "steps done as written can still give under 100% when the planned load was estimated high)")
+        lines.append(plan)
+        if row.get("planned_steps"):
+            lines.append("Planned steps: " + "; ".join(
+                f"{st['label'] or st['kind']} {_format_duration(st['sec'])}" + (f" {st['target']}" if st.get("target") else "")
+                for st in row["planned_steps"]))
+    energy = []
+    if raw.get("icu_joules"):
+        energy.append(f"{raw['icu_joules'] / 1000:.0f} kJ")
+    if raw.get("icu_joules_above_ftp") is not None:
+        energy.append(f"{raw['icu_joules_above_ftp'] / 1000:.1f} kJ above FTP")
+    if raw.get("icu_max_wbal_depletion") is not None:
+        energy.append(f"max W' depletion {raw['icu_max_wbal_depletion'] / 1000:.1f} kJ")
+    if raw.get("carbs_used"):
+        energy.append(f"~{raw['carbs_used']} g carbs used")
+    if raw.get("calories"):
+        energy.append(f"{raw['calories']} kcal")
+    if energy:
+        lines.append("Energy: " + ", ".join(energy))
+    effort = []
+    if raw.get("icu_rpe"):
+        effort.append(f"RPE on Intervals.icu {raw['icu_rpe']}")
+    if row.get("rpe") is not None and row.get("rpe") != raw.get("icu_rpe"):
+        effort.append(f"RPE stored {row['rpe']}")
+    if raw.get("feel"):
+        effort.append(f"feel {raw['feel']} (1 strong - 5 weak)")
+    if raw.get("session_rpe"):
+        effort.append(f"session RPE {raw['session_rpe']}")
+    if raw.get("icu_intensity") is not None:
+        effort.append(f"intensity {raw['icu_intensity']:.0f}%")
+    if raw.get("trimp"):
+        effort.append(f"TRIMP {raw['trimp']:.0f}")
+    if effort:
+        lines.append("Effort: " + ", ".join(effort))
+    if run:
+        r = []
+        if raw.get("gap"):
+            r.append(f"grade-adjusted pace {_pace_txt(1000 / raw['gap'])}")
+        if raw.get("average_cadence"):
+            r.append(f"cadence {raw['average_cadence'] * (2 if raw['average_cadence'] < 120 else 1):.0f} spm")
+        if raw.get("average_stride"):
+            r.append(f"stride {raw['average_stride']:.2f} m")
+        for k, label in (("average_vertical_oscillation", "vertical oscillation"),
+                         ("average_ground_contact_time", "ground contact"),
+                         ("average_vertical_ratio", "vertical ratio")):
+            if raw.get(k):
+                r.append(f"{label} {raw[k]}")
+        if r:
+            lines.append("Running: " + ", ".join(r))
+        for k, label in (("pace_zone_times", "Pace zone time"), ("gap_zone_times", "GAP zone time")):
+            if raw.get(k):
+                lines.append(f"{label}: " + ", ".join(f"Z{i + 1}={_format_duration(x)}" for i, x in enumerate(raw[k]) if x))
+    else:
+        b = []
+        for k, label in (("icu_weighted_avg_watts", "NP"), ("icu_average_watts", "avg"), ("icu_ftp", "FTP then"),
+                         ("icu_variability_index", "VI"), ("icu_efficiency_factor", "EF"), ("decoupling", "decoupling %"),
+                         ("icu_power_hr", "power:HR"), ("coasting_time", "coasting s"), ("avg_lr_balance", "L/R balance")):
+            if raw.get(k) is not None:
+                v = raw[k]
+                b.append(f"{label} {v:.2f}" if isinstance(v, float) and v < 10 else f"{label} {v:.0f}" if isinstance(v, float)
+                         else f"{label} {v}")
+        if b:
+            lines.append("Power: " + ", ".join(b))
+    if raw.get("has_weather"):
+        w = [f"{raw['average_weather_temp']:.0f}°C" if raw.get("average_weather_temp") is not None else None,
+             f"feels {raw['average_feels_like']:.0f}°C" if raw.get("average_feels_like") is not None else None,
+             f"wind {raw['average_wind_speed'] * 3.6:.0f} km/h" if raw.get("average_wind_speed") is not None else None,
+             f"gusts {raw['average_wind_gust'] * 3.6:.0f} km/h" if raw.get("average_wind_gust") else None,
+             f"headwind {raw['headwind_percent']:.0f}% of the time" if raw.get("headwind_percent") is not None else None,
+             f"rain {raw['max_rain']} mm/h max" if raw.get("max_rain") else None]
+        lines.append("Weather: " + ", ".join(x for x in w if x))
+    if raw.get("recording_stops"):
+        lines.append(f"Recording stops: {len(raw['recording_stops'])}")
+    if raw.get("device_name"):
+        lines.append(f"Device: {raw['device_name']}")
+    return lines
+
+
 def get_activity_details(external_id: str) -> str:
-    """Fetches the full interval/zone/power-curve breakdown for one specific
-    activity by its external_id (as seen in the activities list already in
-    metrics_context). The flat Tier-1 columns used for the default recent-
-    activities list don't include this level of detail - it's stored in
-    raw_metrics and only worth fetching when a query actually asks for it,
-    to keep the default context lean.
-    """
+    """Everything about one activity, by its external_id: the planned workout and how it compared,
+    the real intervals (from the effort, not the watch's laps) with distance / pace / HR / power each,
+    what happened inside the session, a fitness test's result, energy, RPE, weather, zone times."""
+    from core import session_analysis
+    if session_analysis.stored(external_id) is None:   # an older activity: analysed now, once
+        try:
+            session_analysis.analyze(external_id)
+        except Exception as e:
+            logger.warning(f"Session analysis of {external_id} failed: {e}")
     conn = get_connection()
     try:
         with conn.cursor() as cur:
             cur.execute("""
-                SELECT name, type, start_time, raw_metrics
+                SELECT name, type, start_time, raw_metrics, raw_payload, distance_m, moving_time_sec, avg_hr,
+                       training_load, rpe, planned_name, planned_load, planned_moving_time_sec, planned_steps,
+                       compliance_pct
                 FROM activities WHERE external_id = %s;
             """, (external_id,))
             row = cur.fetchone()
@@ -314,11 +540,20 @@ def get_activity_details(external_id: str) -> str:
                 return f"No activity found with external_id='{external_id}'."
 
             raw = row.get("raw_metrics") or {}
-            header = f"Detailed breakdown for '{row['name']}' ({row['type']}, {row['start_time'].strftime('%Y-%m-%d')}):"
+            payload = row.get("raw_payload") or {}
+            run = row["type"] in ("Run", "TrailRun", "VirtualRun")
+            header = f"Detailed breakdown for '{row['name']}' ({row['type']}, {row['start_time'].strftime('%Y-%m-%d %H:%M')}):"
             lines = []
-
+            if row.get("distance_m") and row.get("moving_time_sec"):
+                lines.append(f"{row['distance_m'] / 1000:.2f} km in {_hms(row['moving_time_sec'])}"
+                             + (f", {_pace_txt(row['moving_time_sec'] / row['distance_m'] * 1000)}" if run else ""))
+            lines += _payload_lines(payload, row)
+            if row["type"] in ("Run", "TrailRun", "VirtualRun", "Ride", "VirtualRide", "GravelRide",
+                               "MountainBikeRide", "EBikeRide"):
+                lines += _session_lines(external_id, run)
             if raw.get("interval_summary"):
-                lines.append("Intervals: " + "; ".join(_reformat_interval_summary(raw["interval_summary"])))
+                lines.append("Watch/Intervals.icu laps (may include auto 1 km splits): "
+                             + "; ".join(_reformat_interval_summary(raw["interval_summary"])))
             if raw.get("icu_zone_times"):
                 zones = ", ".join(f"{z['id']}={_format_duration(z['secs'])}" for z in raw["icu_zone_times"])
                 lines.append(f"Power zone time: {zones}")
@@ -329,12 +564,8 @@ def get_activity_details(external_id: str) -> str:
                 lines.append(f"HR zone time: {hr_zones}")
             if raw.get("icu_hr_zones"):
                 lines.append(f"HR zone boundaries (bpm): {raw['icu_hr_zones']}")
-            if raw.get("icu_sweet_spot_min") is not None and raw.get("icu_sweet_spot_max") is not None:
+            if raw.get("icu_sweet_spot_min") and raw.get("icu_sweet_spot_max"):
                 lines.append(f"Sweet spot range: {raw['icu_sweet_spot_min']}-{raw['icu_sweet_spot_max']}% FTP")
-            if raw.get("icu_warmup_time") is not None:
-                cooldown = raw.get("icu_cooldown_time")
-                cooldown_str = _format_duration(cooldown) if cooldown is not None else "n/a"
-                lines.append(f"Warmup: {_format_duration(raw['icu_warmup_time'])}, Cooldown: {cooldown_str}")
             if raw.get("icu_hrr"):
                 hrr = raw["icu_hrr"]
                 lines.append(f"Heart rate recovery: {hrr.get('start_bpm')} -> {hrr.get('end_bpm')} bpm ({hrr.get('hrr')} bpm drop)")
@@ -347,6 +578,22 @@ def get_activity_details(external_id: str) -> str:
         return f"Database error: {str(e)}"
     finally:
         conn.close()
+
+
+def get_best_efforts(sport: str, range_key: str = "all", top: int = 3) -> str:
+    """The best power for 5 s - 2 h (ride) or fastest 400 m - marathon (run), top N each, in a window."""
+    from core import bests
+    try:
+        rows = bests.best_efforts(sport, range_key, max(1, min(int(top or 3), 10)))
+    except ValueError as e:
+        return str(e)
+    if not rows:
+        return "No best efforts stored for that window."
+    out = [f"Best {sport} efforts ({range_key}):"]
+    for r in rows:
+        v = f"{r['watts']} W" if sport == "ride" else f"{r['time']} ({r['pace']})"
+        out.append(f"- {r['effort']} #{r['rank']}: {v} - {r['date']} '{r['activity']}' (id {r['external_id']})")
+    return "\n".join(out)
 
 
 def load_current_training_block(conn) -> dict:

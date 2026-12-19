@@ -52,7 +52,7 @@ activities - one row per workout. ALWAYS filter `superseded_by IS NULL` (superse
   Workout, Swim, OpenWaterSwim, Yoga, ...; "cycling" = type ILIKE '%Ride%' excluding EMountainBikeRide), sub_type,
   start_time TIMESTAMPTZ, race BOOLEAN (only set on a few races - also match names like '%race%', '%závod%',
   '%preteky%', '%maraton%', or known event names, and say which rule you used), commute, trainer.
-  distance_m, moving_time_sec, elapsed_time_sec, total_elevation_gain_m, average_speed_mps, pace_sec_per_km.
+  distance_m, moving_time_sec, elapsed_time_sec, total_elevation_gain_m, average_speed_mps, pace_sec_per_km (seconds per km: 363 = 6:03/km).
   avg_power_w, normalized_power_w, intensity_factor (NP/FTP), variability_index (NP/avg power: <=1.05 = steady/
   continuous, higher = surgy or interval work), training_load (TSS), efficiency_factor (NP/avg HR),
   decoupling_pct (aerobic decoupling Pw:HR, 2nd vs 1st half: <5% = durable; this is HR drift, NOT a power drop),
@@ -63,6 +63,22 @@ activities - one row per workout. ALWAYS filter `superseded_by IS NULL` (superse
   per HR zone), polarization_index, icu_joules_above_ftp, icu_max_wbal_depletion, icu_rolling_ftp, icu_pm_ftp,
   icu_hrr ({start_bpm, end_bpm, hrr}). JSON access: raw_metrics->>'polarization_index',
   jsonb_array_length(raw_metrics->'interval_summary').
+
+  Planned workout (from 2026, when it was paired on Intervals.icu): planned_name, planned_load, planned_moving_time_sec,
+  planned_steps JSONB, compliance_pct (done load / planned load).
+
+activity_intervals - the REAL intervals of a ride/run (the planned workout laid over the effort, or the clear efforts
+  of an unplanned session - not the watch's laps): external_id, idx, kind (warmup/work/recovery/steady/cooldown),
+  label, planned_sec, target, start_sec, end_sec, duration_sec, distance_m, speed_mps, pace_sec_per_km, avg_hr,
+  max_hr, avg_power_w, np_w, avg_cadence (runs: steps/min). Not every activity is analysed yet: if one is missing,
+  get_activity_details analyses it.
+activity_analysis - per analysed session: method, work_found, work_planned, kj_total, kj_before_work,
+  steady_decoupling_pct (the steady stretch only), work_hr_drift_bpm and work_fade_pct (first vs last rep), metrics.
+activity_bests - best efforts per activity: sport 'ride' (key = seconds 5..7200, value = watts) or 'run' (key =
+  metres 400..42195, value = seconds). Prefer the get_best_efforts tool.
+fitness_tests - external_id, kind (cs/ramp/ftp20/durability), day, valid, result JSONB, inputs JSONB, reason (why
+  it wasn't usable).
+chat_log - every chat turn since 2026-12-19: at, channel, agent, question, answer. Prefer search_past_conversations.
 
 training_blocks - the coach's weekly periodization plan: phase (Base/Build/Peak/...), start_date, end_date,
   target_weekly_load_min/max, primary_focus, is_deload, status (completed/partial/missed/...), notes, sessions JSONB.

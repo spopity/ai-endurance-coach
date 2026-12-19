@@ -168,6 +168,13 @@ async def run_sync(days: int = SYNC_WINDOW_DAYS) -> str:
             await asyncio.to_thread(bests.sync, days)
     except Exception as e:
         logger.warning(f"Best efforts sync failed: {e}")
+    try:   # the real intervals of new sessions, and fitness tests read from them (core/session_analysis.py)
+        from core import session_analysis
+        with trigger("sync"):
+            if analysed := await asyncio.to_thread(session_analysis.sync, min(days, 3)):
+                parts.append(f"Intervals: {len(analysed)} session(s) analysed")
+    except Exception as e:
+        logger.warning(f"Session analysis failed: {e}")
     try:   # indoor apps: their FTP must follow Intervals.icu's; one session recorded twice counts once
         from core import indoor
         await asyncio.to_thread(indoor.ftp_watch)

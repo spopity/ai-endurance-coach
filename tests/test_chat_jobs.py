@@ -19,6 +19,9 @@ def fake_turn(tmp_path, monkeypatch):
         yield {"type": "final", "agent": "ai_coach", "model": "claude", "content": f"Answer to {message}"}
         yield {"type": "end"}
     monkeypatch.setattr(J, "stream_reply", stream_reply)
+    from core import chat_log
+    gate["logged"] = []
+    monkeypatch.setattr(chat_log, "record", lambda *a: gate["logged"].append(a))   # never the real database
     return gate
 
 
@@ -93,3 +96,14 @@ def test_a_turn_that_hangs_is_stopped_after_the_limit(fake_turn, monkeypatch):
     events = asyncio.run(scenario())
     assert events[-1]["type"] == "end"
     assert events[-2]["agent"] == "error" and "stopped" in events[-2]["content"]
+
+
+def test_a_finished_turn_is_kept_in_the_chat_log(fake_turn):
+    async def scenario():
+        fake_turn["open"] = asyncio.Event()
+        fake_turn["open"].set()
+        job = J.start("what did the CS test say?", [], None, False, True, "log1")
+        await job.task
+    asyncio.run(scenario())
+    assert fake_turn["logged"] == [("dashboard", "what did the CS test say?", "Answer to what did the CS test say?",
+                                    "ai_coach", "claude")]

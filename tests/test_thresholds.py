@@ -51,15 +51,28 @@ def test_distance_at_interpolates_the_pace_curve():
     assert T._distance_at([800, 1000, 1200], [160, 200, 250], 180) == 900
 
 
-def test_changes_announce_a_new_zone_2_and_a_cs_test():
+def test_changes_announce_a_new_zone_2_but_leave_cs_tests_to_fitness_tests():
     before = {"ftp": 300, "ride": {"watts": None}, "cs": {"source": "training"}}
     after = {"ftp": 300, "ride": {"watts": 252}, "cs": {"source": "test", "day": "2026-12-08", "pace": "4:10",
                                                        "d_prime": 180}}
     msg = T.changes(before, after)
-    assert "Zone 2 now goes up to 80% FTP (was 75%)" in msg and "4:10/km" in msg
+    assert "Zone 2 now goes up to 80% FTP (was 75%)" in msg and "4:10/km" not in msg
     assert T.changes(after, after) is None
     bad = {"ftp": 300, "ride": {"watts": 252}, "cs": {"source": "training", "test_unusable": "2026-12-08"}}
-    assert "no usable critical speed" in T.changes(after, bad)
+    assert T.changes(after, bad) is None     # core/fitness_tests.py tells it, with the reason
+
+
+def test_cs_status_takes_the_stored_test_first(monkeypatch):
+    from datetime import date
+    from core import fitness_tests
+    monkeypatch.setattr(fitness_tests, "for_day", lambda kind, day: {"valid": True, "result": {"cs": 3.6, "d_prime": 150}})
+    monkeypatch.setattr(T, "_pace_curve", lambda env, curve: (_ for _ in ()).throw(AssertionError("no curve")))
+    r = T.cs_status({}, date(2026, 12, 18), date(2026, 12, 19))
+    assert r["source"] == "test" and r["pace"] == "4:38"
+    monkeypatch.setattr(fitness_tests, "for_day", lambda kind, day: {"valid": False, "result": {}})
+    monkeypatch.setattr(T, "_pace_curve", lambda env, curve: {"paceModels": [{"type": "CS", "criticalSpeed": 3.1}]})
+    r = T.cs_status({}, date(2026, 12, 18), date(2026, 12, 19))
+    assert r["source"] == "training" and r["test_unusable"] == "2026-12-18"
 
 
 def test_run_windows_locked_to_the_step_rate_are_dropped():

@@ -298,9 +298,9 @@ def _run_blocks(s: dict, wk: str, deload: bool, amber: bool, max_min: int | None
         return ("CS test 3+9 min", [
             ("Warmup", 1, [(900, "Z2 HR", "Easy")]),
             ("Strides", 4, [(20, "Z5 HR", "Stride"), (40, "Z1 HR", "Walk/jog")]),
-            ("Test 3 min", 1, [(180, "Z5 HR", "All-out 3 min, even pace")]),
+            ("Test 3 min", 1, [(180, "Z5 HR", "Fastest pace you can hold for 3 min (1500 m race effort) - 5-10% faster than the 9 min will be")]),
             ("Recovery", 1, [(1200, "Z1 HR", "Easy jog or walk - full recovery")]),
-            ("Test 9 min", 1, [(540, "Z5 HR", "All-out 9 min, even pace - same route")]),
+            ("Test 9 min", 1, [(540, "Z5 HR", "Fastest pace you can hold for 9 min (3 km race effort), even - slower than the 3 min, same route")]),
             ("Cooldown", 1, [(600, "Z1 HR", "")])])
     if k == "run_q" and not detail.startswith("Easy run"):
         strides = ("Strides", 4, [(20, "Z5 HR", "Stride"), (40, "Z1 HR", "Walk/jog")])

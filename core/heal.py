@@ -54,6 +54,7 @@ REPEAT_LIMIT = 2          # the third fix of a kind within REPEAT_DAYS is report
 REPEAT_DAYS = 7
 PUSH_GRACE_MIN = 15       # after the morning check / evening lock before a missing push counts
 MISSING_GRACE_MIN = 40    # an activity on Intervals.icu, not in the database, for this long (sync: 30 min)
+SESSIONS_SETTLED_MIN = 75  # after import before missing intervals count (core/session_analysis.py)
 SETTLED_MIN = 45          # after import before a missing review / best efforts / next session counts
 NOTE_LATE_MIN = 120       # a Strava note still unposted this long after import
 IDLE_TX_MIN = 10
@@ -449,6 +450,29 @@ def check_bests(run: Run, sync=None):
     run.state["bests_tried"] = {k: v for k, v in done.items() if datetime.fromisoformat(v) > cutoff}
 
 
+def check_sessions(run: Run, sync=None):
+    """Rides and runs of the last 2 days have their real intervals (core/session_analysis.py)."""
+    from core import session_analysis
+    run.checked.append("session intervals")
+    done = run.state.setdefault("sessions_tried", {})
+    # the sync every 30 min analyses a session from 20 min after its import: missing after 75 min = missed
+    ids = [i for i in session_analysis.pending(2, run.now, settle_min=SESSIONS_SETTLED_MIN) if i not in done]
+    if not ids:
+        return
+
+    def stored():
+        from core.overview import query
+        have = {r["external_id"] for r in query("SELECT external_id FROM activity_analysis WHERE external_id = ANY(%s);",
+                                                (ids,))}
+        for i in ids:   # tried once: a recording without streams isn't tried every 10 min
+            done[i] = run.now.isoformat(timespec="seconds")
+        return have == set(ids)
+    run.repair("fresh.sessions", ",".join(ids), f"The intervals of {len(ids)} session(s) were missing - found now.",
+               sync or (lambda: session_analysis.sync(2)), verify=stored, tell=False)
+    cutoff = run.now - timedelta(days=3)
+    run.state["sessions_tried"] = {k: v for k, v in done.items() if datetime.fromisoformat(v) > cutoff}
+
+
 def check_next_session(run: Run):
     """The latest activity, when recent, has its next session decided."""
     from core import next_session as ns
@@ -629,8 +653,8 @@ def check_liveness(run: Run, probe=_dashboard_ok, show=_systemctl_show):
 
 # --- the run ---
 
-CHECKS = ("calendar", "activities", "review", "bests", "next_session", "strava_notes", "database", "units",
-          "held", "liveness")
+CHECKS = ("calendar", "activities", "review", "bests", "sessions", "next_session", "strava_notes", "database",
+          "units", "held", "liveness")
 
 
 def run(now: datetime | None = None, dry_run: bool = False, only: tuple[str, ...] = CHECKS) -> Run:
@@ -641,6 +665,7 @@ def run(now: datetime | None = None, dry_run: bool = False, only: tuple[str, ...
         "activities": lambda: check_activities(r, today),
         "review": lambda: check_review(r),
         "bests": lambda: check_bests(r),
+        "sessions": lambda: check_sessions(r),
         "next_session": lambda: check_next_session(r),
         "strava_notes": lambda: check_strava_notes(r),
         "database": lambda: check_database(r),

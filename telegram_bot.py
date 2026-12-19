@@ -36,7 +36,7 @@ from core.history import MAX_HISTORY_MESSAGES
 from core.schedule import build as build_schedule, markdown as schedule_markdown
 from core.telegram_format import md_to_telegram_html, split_message
 from core.db import load_env
-from core import availability, feedback, gear, outbox, resting_hr, strava, today as today_plan, workouts
+from core import availability, chat_log, feedback, gear, outbox, resting_hr, strava, today as today_plan, workouts
 from core.overview import clear_cache
 from core.readiness import freeze_morning, log_midday, night_data
 from core.next_session import (
@@ -264,12 +264,14 @@ async def answer(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str, 
         logger.info(f"Agent '{agent}' replied ({len(reply)} chars, {len(history)} prior messages"
                     + (", replying to a message" if target else "")
                     + (f", {len(notices)} chars of notifications" if notices else "") + "); sending to Telegram.")
-        if reply:
-            asked = (f"(replying to: \"{target['text'][:200]}\")\n{text}" if target else text)
-            remember_turn(context.chat_data, asked, agent, reply)
         mode = (" · claude" if agent in ALWAYS_CLAUDE_NODES
                 else " · local" if local_only else "" if not use_claude or agent not in CLAUDE_AGENT_NODES
                 else " · gemini (fallback)" if reply.startswith(FALLBACK_NOTE) else " · claude")
+        if reply:
+            asked = (f"(replying to: \"{target['text'][:200]}\")\n{text}" if target else text)
+            remember_turn(context.chat_data, asked, agent, reply)
+            await asyncio.to_thread(chat_log.record, "telegram", asked, reply, agent,
+                                    mode.strip(" ·") or "gemini")
         header = f"*→ {AGENT_DISPLAY_NAMES.get(agent, agent)}*{mode}\n\n"
         await send_markdown(update, header + (reply or "(The agent returned an empty reply.)"))
         proposal = await asyncio.to_thread(turn_proposal, turn_id)

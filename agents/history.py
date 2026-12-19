@@ -21,7 +21,10 @@ from core.claude_agent import claude_or_gemini
 from core.llm import gemini_llm
 from agents.tools import (
     activity_details_tool,
+    best_efforts_tool,
+    chat_history_tool,
     fitness_gain_tool,
+    historical_tool,
     power_pacing_tool,
     query_database_tool,
     race_history_tool,
@@ -42,7 +45,8 @@ cloud_llm = gemini_llm("history_analyst", temperature=0.1)
 
 HISTORY_TOOLS = [
     wellness_summary_tool, training_summary_tool, fitness_gain_tool, race_history_tool,
-    power_pacing_tool, activity_details_tool, query_database_tool,
+    power_pacing_tool, activity_details_tool, query_database_tool, historical_tool, best_efforts_tool,
+    chat_history_tool,
 ]
 
 # Each SQL attempt, fix and pacing batch is a model step; 25 (LangGraph's default) is too

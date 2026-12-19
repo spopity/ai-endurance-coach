@@ -113,6 +113,11 @@ async def _run(job: Job, history, agent, local_only, use_claude):
         job.done = True
         job.changed.set()
         _save(job)
+        final = next((e for e in reversed(job.events) if e.get("type") == "final"), None)
+        if final and final.get("agent") != "error":   # kept for good (core/chat_log.py)
+            from core import chat_log
+            await asyncio.to_thread(chat_log.record, "dashboard", job.message, final.get("content") or "",
+                                    final.get("agent"), final.get("model"))
         logger.info(f"Chat job {job.id} finished ({len(job.events)} events).")
 
 

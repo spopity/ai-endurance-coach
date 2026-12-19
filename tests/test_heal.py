@@ -305,3 +305,24 @@ def test_a_dropped_workout_waits_while_the_change_is_fresh_and_never_without_a_l
     heal.check_calendar(run(), TODAY, fetch=lambda d: cal.get(d, []))
     monkeypatch.setattr(today_plan, "load", lambda d=None: None)    # no lock: only the plan, which may be rebuilding
     heal.check_calendar(run(), TODAY, fetch=lambda d: cal.get(d, []))
+
+
+def test_a_session_the_sync_missed_gets_its_intervals_quietly(monkeypatch):
+    import core.overview
+    from core import session_analysis
+    db = set()
+    asked = []
+
+    def pending(days, now, settle_min):
+        asked.append(settle_min)
+        return [i for i in ["i7"] if i not in db]
+    monkeypatch.setattr(session_analysis, "pending", pending)
+    monkeypatch.setattr(core.overview, "query", lambda sql, p=(): [{"external_id": i} for i in p[0] if i in db])
+    state = {}
+    r = heal.Run(NOW, state=state)
+    heal.check_sessions(r, sync=lambda: db.add("i7"))
+    assert asked == [heal.SESSIONS_SETTLED_MIN] and r.fixed[0]["kind"] == "fresh.sessions" and r.message() is None
+    db.clear()                                   # a recording without streams: tried once, not every 10 min
+    r = heal.Run(NOW + timedelta(minutes=10), state=state)
+    heal.check_sessions(r, sync=lambda: None)
+    assert not r.fixed and not r.problems

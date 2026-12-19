@@ -9,6 +9,7 @@ from core.llm import gemini_llm
 from core.history import split_state
 from agents.tools import (
     activity_details_tool,
+    best_efforts_tool,
     historical_tool,
     historical_wellness_tool,
     ride_time_tool,
@@ -24,7 +25,8 @@ class AgentState(TypedDict):
 
 cloud_llm = gemini_llm("athlete_twin", temperature=0.7)
 
-TWIN_TOOLS = [training_load_projection_tool, ride_time_tool, historical_tool, historical_wellness_tool, activity_details_tool]
+TWIN_TOOLS = [training_load_projection_tool, ride_time_tool, historical_tool, historical_wellness_tool, activity_details_tool,
+              best_efforts_tool]
 
 SYSTEM_PROMPT_TEMPLATE = """You are a specialized Digital Twin AI for an athlete. Your role is to simulate future scenarios and analyze past data based on the provided performance metrics and activity data.
 

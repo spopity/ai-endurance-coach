@@ -13,30 +13,96 @@ from core.history_stats import (
     GROUP_BYS, SPORT_FILTERS, WELLNESS_METRICS,
     fitness_gain_windows, race_history, training_summary, wellness_summary,
 )
-from core.metrics import search_historical_activities, get_activity_details, get_historical_wellness_data
+from core.chat_log import search as search_chat_log
+from core.metrics import (
+    get_activity_details, get_best_efforts, get_historical_wellness_data, search_historical_activities,
+)
 from core.pacing import analyze_power_pacing
 from core.simulators import project_training_load, estimate_ride_time
 from core.races import list_upcoming_races
 from core.schedule import GYM_KINDS as GYM_KIND_NAMES, PIN_KINDS
 from core.race_planner import build_race_plan, review_race
 
+class HistoricalSearchArgs(BaseModel):
+    sport_type: str = Field("", description="Activity type to match, e.g. 'Run', 'Ride' (matches VirtualRide, "
+                                            "GravelRide too), 'Swim', 'Weight'. Empty = every type.")
+    min_distance_meters: float = Field(0, description="Only activities at least this long, in metres.")
+    start_date: Optional[str] = Field(None, description="First day, YYYY-MM-DD.")
+    end_date: Optional[str] = Field(None, description="Last day, YYYY-MM-DD.")
+    name_contains: Optional[str] = Field(None, description="Text in the activity's name or its planned workout's "
+                                                           "name, e.g. 'marathon', 'CS test', 'durability'.")
+    races_only: bool = Field(False, description="Only races: the race flag or a race-like name (marathon, race, "
+                                                "half, parkrun ...).")
+    sort: Literal["date", "distance", "duration", "load", "pace", "power"] = Field(
+        "date", description="Order: newest, longest, longest in time, highest load, fastest pace, highest power.")
+    limit: int = Field(10, description="How many to list (1-50).")
+
+
 historical_tool = StructuredTool.from_function(
     func=search_historical_activities,
     name="search_historical_activities",
-    description="Search the athlete's entire database history for specific lifetime achievements (e.g., marathons, longest rides) based on sport type and minimum distance.",
+    args_schema=HistoricalSearchArgs,
+    description=(
+        "Search the athlete's whole activity history (since 2011) by sport, distance, dates, name, races. Each "
+        "match comes with name, date, distance, moving time, pace (runs), HR, power, load vs planned, RPE and its "
+        "external_id - use get_activity_details on that id for the intervals. E.g. the marathon: sport_type='Run', "
+        "races_only=True; the longest rides: sport_type='Ride', sort='distance'."
+    ),
 )
 
 activity_details_tool = StructuredTool.from_function(
     func=get_activity_details,
     name="get_activity_details",
     description=(
-        "Fetch the full interval-by-interval, power-zone, and HR-zone breakdown for one specific "
-        "activity, given its external_id (visible in the `activities` list in metrics_context). "
-        "Call this whenever the user asks for an extensive/detailed/interval-by-interval breakdown "
-        "of a specific ride or run - the default metrics_context only has summary stats, not "
-        "interval-level detail."
+        "Everything about one activity, given its external_id (from the `activities` list in metrics_context or "
+        "search_historical_activities): the planned workout and its steps, planned vs done load and compliance, "
+        "the REAL intervals (found from the effort - speed/power/HR - laid over the planned workout, not the "
+        "watch's laps or auto 1 km splits) with distance, pace, HR, power, NP and cadence each, kJ before the "
+        "main effort, decoupling of the steady part, HR drift and fade across reps, a fitness test's result and "
+        "why it was or wasn't usable, energy (kJ, kJ above FTP, W' depletion, carbs), RPE and feel, running "
+        "cadence/stride/GAP, weather, zone times. Call it whenever the athlete asks how a session, an interval "
+        "or a test went."
     ),
 )
+
+
+class BestEffortsArgs(BaseModel):
+    sport: Literal["ride", "run"] = Field(description="ride = best power, run = fastest times.")
+    range_key: Literal["7d", "1m", "6m", "12m", "all"] = Field("all", description="The window.")
+    top: int = Field(3, description="How many per duration/distance (1-10).")
+
+
+best_efforts_tool = StructuredTool.from_function(
+    func=get_best_efforts,
+    name="get_best_efforts",
+    args_schema=BestEffortsArgs,
+    description=(
+        "The athlete's best efforts with the activity and date of each: peak power for 5 s, 15 s, 30 s, 1, 3, 5, 8, "
+        "10, 20, 30 min, 1 h, 2 h (ride) or fastest 400 m, 1 km, mile, 3k, 5k, 10k, 15k, half, 30k, marathon "
+        "(run; best stretch inside any run, like Strava's best efforts). Use it for 'what is my best 1-min "
+        "power', 'my fastest 5k this year', PR comparisons. Very old runs can carry GPS glitches."
+    ),
+)
+
+
+class ChatSearchArgs(BaseModel):
+    text: str = Field("", description="Words that must all appear in the question or the answer, e.g. 'CS test'.")
+    start_date: Optional[str] = Field(None, description="First day, YYYY-MM-DD.")
+    end_date: Optional[str] = Field(None, description="Last day, YYYY-MM-DD.")
+    limit: int = Field(8, description="How many turns (1-15), newest first.")
+
+
+chat_history_tool = StructuredTool.from_function(
+    func=search_chat_log,
+    name="search_past_conversations",
+    args_schema=ChatSearchArgs,
+    description=(
+        "Search every past chat turn with the athlete (Telegram and dashboard; kept since 2026-12-19) - what they "
+        "asked and what the coach answered. Use it when the athlete refers to an earlier conversation ('as I told "
+        "you', 'what did you say about ...', 'last week you suggested ...') beyond the recent messages you see."
+    ),
+)
+
 
 class HistoricalWellnessArgs(BaseModel):
     start_date: str = Field(description="The start date for the historical data query.", json_schema_extra={"format": "YYYY-MM-DD"})

@@ -251,6 +251,22 @@ def cs_status(env: dict, test_day: date | None, today: date) -> dict:
     training (source 'training', a floor: not used for paces)."""
     unusable = None
     if test_day and (today - test_day).days <= CS_TEST_DAYS:
+        # The test read from its own efforts (core/fitness_tests.py) first: the day's pace curve can
+        # take the 3-min best from inside the 9 min.
+        try:
+            from core import fitness_tests
+            read = fitness_tests.for_day("cs", test_day)
+        except Exception as e:
+            logger.warning(f"Stored CS test unavailable: {e}")
+            read = None
+        if read and read["valid"]:
+            r = read["result"]
+            return {"cs": r["cs"], "d_prime": r["d_prime"], "source": "test", "day": test_day.isoformat(),
+                    "pace": pace(r["cs"])}
+        if read:
+            unusable = test_day.isoformat()
+            test_day = None
+    if test_day and (today - test_day).days <= CS_TEST_DAYS:
         c = _pace_curve(env, f"r.{test_day}.{test_day}")
         d, s = c.get("distance") or [], c.get("values") or []
         res = critical_speed(_distance_at(d, s, 180), _distance_at(d, s, 540))
@@ -297,7 +313,7 @@ def update(today: date | None = None) -> dict:
     from core.schedule import RUN_TEST_NAME, _targets
     today = today or date.today()
     env = load_env()
-    rows = query("""SELECT external_id, type, name, start_time::date AS day FROM activities
+    rows = query("""SELECT external_id, type, name, planned_name, start_time::date AS day FROM activities
                     WHERE superseded_by IS NULL AND type = ANY(%s) AND start_time::date >= %s
                     ORDER BY start_time;""", (list(RIDE_TYPES + RUN_TYPES), today - timedelta(days=LOOKBACK_DAYS)))
     cache = _read(WINDOWS_CACHE)
@@ -321,7 +337,9 @@ def update(today: date | None = None) -> dict:
     for r in rows:
         sport = "run" if r["type"] in RUN_TYPES else "ride"
         by_sport[sport].append({"day": r["day"].isoformat(), "windows": cache.get(str(r["external_id"])) or []})
-    tests = [r["day"] for r in rows if r["type"] in RUN_TYPES and RUN_TEST_NAME.search(r["name"] or "")]
+    # By the planned workout's name too: Strava's name sync renames "CS test 3+9 min" to "Morning Run".
+    tests = [r["day"] for r in rows if r["type"] in RUN_TYPES
+             and RUN_TEST_NAME.search(f"{r['name'] or ''} | {r['planned_name'] or ''}")]
     try:
         cs = cs_status(env, tests[-1] if tests else t.get("last_run_test"), today)
     except Exception as e:
@@ -376,7 +394,7 @@ def summary(state: dict | None = None, ftp: float | None = None) -> str:
 
 
 def changes(before: dict, after: dict) -> str | None:
-    """A Telegram line when Zone 2 moved (LT1 power) or a new CS test set the run paces."""
+    """A Telegram line when Zone 2 moved (LT1 power) or indoor rides started carrying RR data."""
     out = []
     ftp = after.get("ftp")
     old_top = z2_top(before.get("ftp") or ftp, (before.get("ride") or {}).get("watts"))
@@ -387,12 +405,5 @@ def changes(before: dict, after: dict) -> str | None:
     rr_old, rr_new = before.get("indoor_rr") or {}, after.get("indoor_rr") or {}
     if rr_new.get("last_with") and rr_new["last_with"] != rr_old.get("last_with") and not rr_old.get("with"):
         out.append("Indoor rides now carry beat-to-beat (RR) data - they count towards LT1 and Zone 2 from now on.")
-    cs_old, cs_new = before.get("cs") or {}, after.get("cs") or {}
-    if cs_new.get("source") == "test" and cs_new.get("day") != cs_old.get("day"):
-        out.append(f"CS test read: critical speed {cs_new['pace']}/km (D' {cs_new['d_prime']} m) - the sub-threshold "
-                   "runs now come with paces.")
-    if cs_new.get("test_unusable") and cs_new["test_unusable"] != cs_old.get("test_unusable"):
-        out.append(f"The CS test on {cs_new['test_unusable']} gave no usable critical speed (the 3- and 9-min "
-                   "efforts don't fit two all-out efforts: e.g. a paused watch, hills, or holding back). "
-                   "Paces stay off; the test calendar plans the next one.")
+    # A CS test's result - usable or not, and why - is told by core/fitness_tests.py from its own efforts.
     return ("🧪 " + "\n".join(out)) if out else None

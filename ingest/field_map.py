@@ -12,9 +12,9 @@ Field-mapping decisions worth remembering:
 - start_time is taken from `start_date` (absolute UTC), not `start_date_local`,
   so it's unambiguous in the database; `timezone` is kept alongside it for
   reconstructing local time when needed.
-- `pace` and `gap` units haven't been confirmed against a Run-type sample yet
-  (only verified on a Ride, where they're not meaningful) - treat
-  pace_sec_per_km as unverified until checked against real running data.
+- `pace` is a speed in m/s, not seconds per km (checked 2026-12-19 on the 12 Apr 2026 marathon:
+  2.754 = 42,470 m / 15,420 s). pace_sec_per_km stores 1000 / pace; `gap` (grade-adjusted) is
+  also m/s and stays in raw_payload.
 """
 from datetime import datetime
 from typing import Optional, Any
@@ -144,7 +144,8 @@ def map_activity(raw: dict) -> ActivityRecord:
         total_elevation_loss_m=raw.get("total_elevation_loss"),
         average_speed_mps=raw.get("average_speed"),
         max_speed_mps=raw.get("max_speed"),
-        pace_sec_per_km=raw.get("pace"),
+        # Intervals.icu's "pace" is a speed in m/s (2.75 for a 6:03/km marathon): stored as seconds per km.
+        pace_sec_per_km=(1000.0 / raw["pace"]) if (raw.get("pace") or 0) > 0 else None,
 
         avg_power_w=raw.get("icu_average_watts"),
         normalized_power_w=raw.get("icu_weighted_avg_watts"),

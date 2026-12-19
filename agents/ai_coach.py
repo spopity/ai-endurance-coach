@@ -10,7 +10,8 @@ from core.injury_checks import SLEEP_MIN_HOURS
 from core.history import split_state
 from agents.injury import build_injury_check_tool
 from agents.tools import (
-    activity_details_tool, build_availability_tools, build_propose_session_tool, build_push_tools, historical_tool,
+    activity_details_tool, best_efforts_tool, build_availability_tools, build_propose_session_tool, build_push_tools,
+    chat_history_tool, historical_tool,
     historical_wellness_tool,
 )
 
@@ -141,7 +142,8 @@ def call_ai_coach(state: AgentState):
     )
 
     injury_tool = build_injury_check_tool(metrics_context)
-    tools = [historical_tool, historical_wellness_tool, injury_tool, activity_details_tool]
+    tools = [historical_tool, historical_wellness_tool, injury_tool, activity_details_tool, best_efforts_tool,
+             chat_history_tool]
     if live:  # the athlete can approve a change and state availability
         tools.append(build_propose_session_tool(state["turn_id"]))
         tools += build_availability_tools(state["turn_id"])

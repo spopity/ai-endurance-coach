@@ -645,13 +645,16 @@ every sync.
 - **Zone 2** goes up to 95% of the LT1 power, kept within 70-82% of FTP; without a measured
   LT1 power it stays 56-75% (the plan's watts, and the workouts' % steps 3 points below).
   Easy runs stay under the run LT1 when it's measured, else under the top of HR Z2.
-- **Critical speed (run)** from a CS test: the best 3- and 9-min distances of that day
-  (Intervals.icu pace curve), CS = (D9 - D3) / 360 s, D' = D3 - CS x 180 s; implausible
-  results (D' outside 50-450 m) are reported, not used. Without a test, Intervals.icu's CS
+- **Critical speed (run)** from a CS test: the most distance in 3 and in 9 min, each inside its own
+  effort as found by the session analysis (§4.24, `fitness_tests`), CS = (D9 - D3) / 360 s,
+  D' = D3 - CS x 180 s; the day's pace curve only when the test wasn't analysed (it can take the
+  3-min best from inside the 9 min). Implausible results (D' outside 50-450 m) are told with the
+  reason in numbers, not used. A test is found by its planned workout's name as well as the
+  activity's (Strava's name sync renames "CS test 3+9 min" to "Morning Run"). Without a test, Intervals.icu's CS
   model of the last 90 days of training runs is shown as a floor (not all-out, so too low)
   and gives no paces.
 - `state/thresholds.json` holds the result; the plan context gets a "Thresholds" line, and
-  Telegram is told when Zone 2 moves or a CS test is read.
+  Telegram is told when Zone 2 moves; a test's result, usable or not, by `core/fitness_tests.py`.
 
 **The test calendar** places the tests by the long-term plan (training_blocks), so a test
 lands where it is worth most and moves with the plan when a recovery week moves:
@@ -795,6 +798,9 @@ The dashboard's **Personal records** card, beside Next training / Last workout: 
 6 or 12 months or all time. A 🏆 marks a value that is also the all-time best; hovering shows the
 activity and its date, a click opens it on Strava (Intervals.icu without a Strava id).
 
+- **More for the coach** (2026-12-19): 15 s, 30 s, 3, 8, 10, 30 min and 2 h of power and the fastest
+  400 m, 1 km, mile, 3k, 15k and 30k are stored too (`EXTRA_*`, not on the card); the coach's
+  `get_best_efforts` tool lists the top N per duration with activity and date (`bests.best_efforts`).
 - **Data:** `activity_bests` (migration 024): each activity's best effort per duration / distance,
   found inside the activity by Intervals.icu (`activity-power-curves`, `activity-pace-curves`).
   Refreshed for the synced days after every sync (`bests.sync`); the whole history once with
@@ -1286,6 +1292,53 @@ the last result `state/heal/state.json`, every fix in `state/heal/repairs.jsonl`
     fails (an API down) is told after 3 runs in a row. Messages go through `core/notify.py`
     (nothing 22:00-07:00).
 - `scripts/self_heal.py --dry-run` shows what it would fix; `--only calendar,liveness` runs some checks.
+- Also: a ride or run of the last 2 days still without its real intervals (§4.24) 75 min after
+  import is analysed (silent).
+
+### 4.24 Real intervals, tests, history and chat memory (`core/session_analysis.py`, `core/fitness_tests.py`, `core/chat_log.py`)
+
+Since 2026-12-19: the athlete reviewed 3 weeks of "I don't have that information" answers. The
+coach couldn't say the pace of an all-out effort, why a test was discarded, a 1-min best, the
+marathon's time, why a session was "73%", or what it had said a week before.
+
+- **Real intervals, not watch laps.** The watch's laps mix the workout's steps with automatic 1 km
+  splits (the CS test's 9 min came out as 1000 m + 998 m + 30 m). `session_analysis.analyze` takes the
+  planned workout (the Intervals.icu event the activity is paired with, or the day's only workout of
+  that sport; from Nov 2026), its steps with repeats expanded, and lays it over the effort second by
+  second (speed for a run, power for a ride, heart rate otherwise):
+  - **Gemini** (`session_aligner`, temperature 0) reads the steps and a 10-s profile and says where
+    each step really started and ended.
+  - **Code** does the same on its own: all work steps placed together (dynamic programming on a 5-s
+    grid), each scored by how far its effort stands above the session's easy level times its length,
+    with a penalty for gaps far from the plan's.
+  - Both are scored (contrast of the work steps against the 30 s around them, share found, lengths
+    against the plan); the better one is kept, and each work step's edges are moved to where the
+    effort really rises and drops. A model answer is never used unchecked; nothing needs the model.
+  - No plan: the clear efforts (sustained above the halfway mark between the easy level and the top)
+    are kept; a steady or too-variable session has none.
+  - Stored: `activity_intervals` (kind, planned step, distance, speed, pace in s/km, HR avg/max, power,
+    NP, cadence in steps/min for runs) and `activity_analysis` (method, score, kJ, kJ before the first
+    work interval, decoupling of the longest steady stretch only, HR drift and output fade from the
+    first to the last rep of the same length). The activity row gets the planned workout: name,
+    load, duration, steps, compliance (migration 025).
+  - When: after every sync (sessions imported 20+ min ago, max 6 per sync), the heal check (§4.23),
+    on demand when the coach opens an older activity, and `scripts/backfill_sessions.py`.
+- **Fitness tests** (`fitness_tests`): recognised by the planned name first; cs, ramp (best 1 min,
+  75% of it, shown beside the FTP set on Intervals.icu - which stays the training FTP), ftp20 (95% of the 20 min), durability (the all-out after the pre-load, kJ before it, share
+  of the best fresh 20 min of the 90 days before). Every result kept with its inputs and, when not
+  usable, the reason in numbers ("the 3 min (684 m, 4:23/km) was barely faster than the 9 min (2031 m,
+  4:26/km) ... D' 11 m") and what the test still says. Told once by Telegram if the test is from the
+  last 3 days (a backfill never sends old ones). `thresholds.cs_status` reads it first.
+- **Coach tools** (agents/tools.py): `search_historical_activities` (sport, distance, dates, name incl.
+  the planned name, races by flag or name, sort by date/distance/duration/load/pace/power; name, time,
+  pace, HR, power, load vs planned, RPE, id); `get_activity_details` (planned workout and steps, the
+  real intervals, in-session numbers, test result, kJ / kJ above FTP / W' depletion / carbs, RPE and
+  feel, GAP, cadence, stride, weather, zone times; the watch laps only labelled as such);
+  `get_best_efforts`; `search_past_conversations`. The history agent's SQL guide lists the new tables.
+- **Chat memory:** every Telegram and dashboard turn goes to `chat_log` (question, answer, agent,
+  model); before, the dashboard's were kept 48 h and Telegram's only in memory.
+- **`pace_sec_per_km`** held Intervals.icu's `pace`, which is m/s (2.754 for the marathon); now true
+  seconds per km (`ingest/field_map.py`; old rows converted by migration 025).
 
 ## 5. Every file in the project
 
@@ -1326,7 +1379,7 @@ the last result `state/heal/state.json`, every fix in `state/heal/repairs.jsonl`
 |---|---|---|
 | `__init__.py` | Empty package marker | Makes `core` importable |
 | `db.py` | `.env` loader and Postgres connection helper; installs the HTTP call logger | Every database access starts here; every process imports it |
-| `metrics.py` | Builds `metrics_context` (profile with the training FTP, wellness, PMC, recent activities with gym focus, training block with sessions left and goal, return to training, availability, feedback, intensity distribution); history search; wellness history by date range; interval-level activity detail; FTP-vs-eFTP drift | The data every agent reasons over |
+| `metrics.py` | Builds `metrics_context` (profile with the training FTP, wellness, PMC, recent activities with gym focus, training block with sessions left and goal, return to training, availability, feedback, intensity distribution); history search with filters; wellness history by date range; full activity detail with the real intervals (§4.24); best efforts; FTP-vs-eFTP drift | The data every agent reasons over |
 | `history_query.py` | Read-only SQL for the history analyst (as `coach_reader`, read-only transaction, timeout, row cap), the schema guide given to the model, per-metric data coverage | Lets chat answer any question about past data safely |
 | `history_stats.py` | Local calculators for the history analyst: wellness stats/series/period comparison, training volume and workout-type mix (steady vs variable by IF/VI), biggest CTL-gain windows, race detection + pacing | Every history number is computed here, not by the LLM |
 | `pacing.py` | Power fade/pacing per quarter from Intervals.icu watts streams (cached) | "Did my power hold to the end?" |
@@ -1385,7 +1438,10 @@ the last result `state/heal/state.json`, every fix in `state/heal/repairs.jsonl`
 | `thresholds.py` | LT1 from DFA-alpha1 (chest-strap RR data), Zone 2 from it, critical speed from a CS test; `state/thresholds.json` (§4.6d) | Zones from the athlete's own physiology, not fixed % of FTP |
 | `last_week.py` | The last 7 days: each planned session against what was done, with a grade (§4.6b) | The dashboard's planned-vs-done view |
 | `schedule.py` | The rolling 7-day plan: lays out what's left of the week's session mix around availability, readiness (written into day 1's text), return to training and the hard/easy rules, with concrete targets; keeps today's locked plan | One day-by-day plan for the coach, dashboard and Telegram; adapts after every sync |
-| `bests.py` | Personal records: per-activity best efforts from Intervals.icu into `activity_bests`, and the best per window | The Personal records card |
+| `bests.py` | Personal records: per-activity best efforts from Intervals.icu into `activity_bests`, and the best per window; more durations for the coach (`best_efforts`) | The Personal records card, the coach's best-efforts tool |
+| `session_analysis.py` | The real intervals of a ride/run: the planned workout laid over the effort (Gemini and a code matcher, checked and trimmed by code), unplanned efforts, in-session numbers; `activity_intervals`, `activity_analysis`, the planned workout on the activity (§4.24) | Pace / power / HR of every interval, not of watch laps |
+| `fitness_tests.py` | CS, ramp, 20-min and durability tests read from the real intervals, kept with inputs and the reason when not usable, told once (§4.24) | Specific test results; CS for the run paces |
+| `chat_log.py` | Every chat turn kept in `chat_log`, and the search behind `search_past_conversations` (§4.24) | The coach remembers past conversations |
 | `workout_review.py` | The "Last workout" note: code checks + the head coach's verdict (good / note / watch) and one or two sentences, stored on the activity | How the last session went, privately |
 | `strava_notes.py` | Builds, merges and posts Strava coach notes for every activity type (facts + the Last workout review reworded for the public), with privacy rules and `#nocoach` | The public coach voice on Strava |
 | `notify.py` | Sends a plain Telegram message from scripts and timers, recorded in the outbox | Alerts from the health check, sync check and name sync |
@@ -1416,7 +1472,8 @@ the last result `state/heal/state.json`, every fix in `state/heal/repairs.jsonl`
 | `update_plan.py` | Recomputes the adaptive plan, measures the thresholds (LT1, critical speed), syncs Withings weigh-ins, runs the low-energy check, the goals and the markers snapshot / adjustment log (quarterly review on the first night of a quarter), then the progress check (`--dry-run` to preview, `--notify` for Telegram on a phase change or a stimulus starting/ending) | Keeps `training_blocks` in step with the training done |
 | `post_strava_notes.py` | CLI: post pending notes, `--dry-run`, `--activity` for one activity | Run by the Strava-notes timer |
 | `sync_strava_names.py` | Matches Strava (last 6 months, `--full` for all) to local activities and pushes Strava names to Intervals.icu and the database | Run by the nightly name timer |
-| `backfill_bests.py` | Fills `activity_bests` with the whole history, a year at a time; re-runnable | Run once by hand (2026-12-18) |
+| `backfill_bests.py` | Fills `activity_bests` with the whole history, a year at a time; re-runnable | Run once by hand (2026-12-18, again 12-19 for the extra durations) |
+| `backfill_sessions.py` | The real intervals of past rides and runs (`--since`, `--redo`, `--no-ai`); re-runnable | Run once by hand (2026-12-19) |
 | `backfill_strava_history.py` | One-time: uploads Strava-only activities to Intervals.icu (TCX from streams), links double recordings, re-imports the DB; re-runnable, report in `state/strava_backfill_report.txt` | Run once by hand (2026-10-11) |
 | `check_intervals_sync.py` | Reconciliation of activities and wellness over the last 15 days (`--days N`, `--full`), `--fix`, `--notify` | Run by the nightly sync-check timer |
 | `backup.py` | Nightly encrypted backup: `pg_dump` (custom format) and `state/`, AES-256 with `BACKUP_PASSPHRASE`, each verified by decrypting and reading it back, into `/var/backups/ai-coach` (14 daily + 8 weekly), then mirrored to the NAS over SMB (`smbprotocol`; `NAS_*` in `.env`, folder `<NAS_SHARE>/ai-coach`, each upload read back and SHA-256-checked; SMB 3 encryption when offered, else a signed SMB 2 session - the files are encrypted anyway); `--nas-only` re-mirrors; restore steps in its docstring | Data survives losing the container, the database or the whole server |
@@ -1451,6 +1508,7 @@ the last result `state/heal/state.json`, every fix in `state/heal/repairs.jsonl`
 | `018_checkin_sleep_stress.sql` | `daily_checkin`: `sleep` and `stress` answers, body option `off` ("a bit off") |
 | `019_morning_lock.sql` | `daily_checkin`: body option `tired` (very tired after a rough night); `next_session_proposals.day` / `note`: a chat change is a session for a day, pinned on Apply |
 | `017_gym_sets.sql` | `gym_sets`: logged lifts (exercise, kg, reps, sets) per day, linked to that day's gym activity |
+| `025_session_detail.sql` | The planned workout on `activities` (`planned_*`, `compliance_pct`); `activity_intervals`, `activity_analysis`, `fitness_tests`, `chat_log`; `pace_sec_per_km` converted from m/s to s/km (§4.24) |
 
 ### `deploy/`: systemd units (copied to `/etc/systemd/system/`)
 

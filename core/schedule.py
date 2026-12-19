@@ -802,9 +802,11 @@ def _describe(kind: str, info: dict, t: dict, day: dict, first_ride: bool, first
                 "strap's beat-to-beat data (a bike computer; indoor apps often don't). Name the activity 'FTP test'")
     if kind == "run_test":
         return ("CS test (critical speed, ~60 min): 15 min easy with 4 strides; 3 min all-out; 20 min easy jog or "
-                "walk (full recovery); 9 min all-out, evenly paced; 10 min easy cool-down. Flat route or track, "
-                "chest strap on. The coach reads critical speed from the two efforts and sets your run paces. "
-                "Name the activity 'CS test'")
+                "walk (full recovery); 9 min all-out; 10 min easy cool-down. 'All-out' means the fastest pace you "
+                "can hold for THAT effort's length, evenly paced - so the two are NOT the same pace: the 3 min is "
+                "about a 1500 m race effort, 5-10% faster per km than the 9 min (about a 3 km race effort). "
+                "Flat route or track, chest strap on. The coach reads critical speed from the gap between the two "
+                "and sets your run paces. Name the activity 'CS test'")
     if kind == "long_run":
         if run_limit == "easy_short":
             return f"Easy run 30 min, HR under {easy_hr} (running is limited)"
