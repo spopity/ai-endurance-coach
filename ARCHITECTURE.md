@@ -966,7 +966,14 @@ service flow chart, busy hours, per-component token table, and the latest calls.
   a swap is two) pin a session to a day: the coach prescribes exactly that on the day
   unless readiness is red, the athlete is ill or a HIGH injury flag says no. A later
   no-training entry on that date removes it (the coach says so and offers to re-pin it);
-  a session can't be pinned onto a no-training day. The supervisor sends every such message to
+  a session can't be pinned onto a no-training day. **Restricted** entries (`without`: ride / run /
+  gym - "no bike from the 27th to the 3rd", "no gym access") say a sport isn't possible: the 7-day
+  plan places only the other sports there (`_fits`, the gym placement, the weekend weather swap),
+  moves the rest to days that allow them or drops them, and shows "[no bike]". A restriction sits
+  beside the day's availability (a day can be limited to 45 min AND without the bike) and only a
+  newer restriction replaces it; a change re-locks the day like any availability change. Added
+  2026-12-20: before, "no bike, running only" couldn't be saved and the coach offered to pin 8 days
+  by hand. The supervisor sends every such message to
   `ai_coach`. Every read moves fully past entries to `history` (kept 400 days for the
   replay and the after-illness return), so normal training resumes by itself. A change
   re-plans the week and the next session (`next_session.replan()`). The coach never
@@ -1409,7 +1416,7 @@ marathon's time, why a session was "73%", or what it had said a week before.
 | `mechanical.py` | Impact load: running, hills and leg day in km-equivalents, its acute:chronic EWMA ratio next to the cardio ratio | The second load stream; limits running, not riding |
 | `injury_checks.py` | Deterministic risk checks (load, intensity distribution, recovery, drift, biomechanics, subjective, running) against personal baselines, plus text/Markdown renderers | Injury agent, coach tool, dashboard card, readiness input |
 | `feedback.py` | Session RPE/legs and the morning check-in: what to ask, saving taps, readiness signals, coach context | The athlete's own voice in readiness and the plan |
-| `availability.py` | `state/availability.json`: days off / limited days / planned sessions as exact dates, self-expiring into history (housekeeping by the real date only, never a day ahead - 2026-12-08); day status, unavailable days, last illness, coach context | Plans around sickness, travel and busy days, and resumes by itself |
+| `availability.py` | `state/availability.json`: days off / limited days / sport restrictions (no bike, no gym) / planned sessions as exact dates, self-expiring into history (housekeeping by the real date only, never a day ahead - 2026-12-08); day status, unavailable days, last illness, coach context | Plans around sickness, travel and busy days, and resumes by itself |
 | `next_session.py` | The one shared next-session decision: the session from the plan in code, the coach's why; `refresh()` re-decides a stale one (24 h without an activity, every morning, the plan's session changed); chat changes as proposals that Apply pins to their day | Keeps Strava, the dashboard, the briefing and chat consistent, and never lets a skipped session sit there |
 | `periodization.py` | Adaptive phase engine: replays closed weeks (completed/partial/missed), rolling Base→Build gate, CTL-drop step-back, form/HRV-timed deloads, CTL-based targets, projection; `hrv_trend()` and the graded `return_status()` | Decides what phase each week is and why, and how to come back after days off |
 | `plan.py` | Session classification (endurance/SST/VO2/run/weights; runs as quality/long/easy), planned vs done per week, plan summary for prompts (with the 7-day plan) | The plan card and the coach's view of "what's left this week" |

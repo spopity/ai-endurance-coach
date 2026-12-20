@@ -350,6 +350,7 @@ def _days(start: date, avail: dict, n: int = DAYS) -> list[dict]:
         pin = availability.planned_session(d, avail)
         kind = st["kind"] if st else "available"
         out.append({"date": d, "status": kind, "max_minutes": st.get("max_minutes") if st else None,
+                    "without": availability.without(d, avail),
                     "off": kind in availability.NO_TRAINING, "pin": pin and pin["session"],
                     "pin_parts": pin_parts(pin), "sessions": []})
     return out
@@ -417,7 +418,8 @@ def amber_easy_text(detail: str) -> tuple[str, str | None]:
 
 
 def _fits(kind: str, day: dict) -> bool:
-    return not day["off"] and (day["max_minutes"] is None or day["max_minutes"] >= NEEDS.get(kind, 0))
+    return (not day["off"] and SPORT[kind] not in day.get("without", ())
+            and (day["max_minutes"] is None or day["max_minutes"] >= NEEDS.get(kind, 0)))
 
 
 def _place_keys(keys: list[str], days: list[dict], hard_before: set[date], no_hard: set[date],
@@ -506,7 +508,8 @@ def _layout(days: list[dict], todo: list[str], hard_before: set[date], no_hard: 
     hard_days = {d["date"] for d in days if any(s in HARD for s in d["sessions"])} | hard_before
     for g in gym:
         def ok(day):
-            return not day["off"] and not any(SPORT[s] == "gym" for s in day["sessions"])
+            return (not day["off"] and "gym" not in day.get("without", ())
+                    and not any(SPORT[s] == "gym" for s in day["sessions"]))
         if g == "gym_legs":
             cands = [d for d in days if ok(d) and "bike_q" in d["sessions"]] or \
                     [d for d in days if ok(d) and "run_q" in d["sessions"]] or \
@@ -1013,7 +1016,9 @@ def _weather_weekend(days: list[dict], hard_before: set, today: date) -> dict:
         long_day = sat if "long_ride" in sat["sessions"] else sun if "long_ride" in sun["sessions"] else None
         other = sun if long_day is sat else sat
         if not long_day or any(x["off"] or x["pin"] or x.get("frozen") for x in (sat, sun)) \
-                or (other["max_minutes"] and other["max_minutes"] < NEEDS["long_ride"]):
+                or (other["max_minutes"] and other["max_minutes"] < NEEDS["long_ride"]) \
+                or any(SPORT[k] in other.get("without", ()) for k in long_day["sessions"]) \
+                or any(SPORT[k] in long_day.get("without", ()) for k in other["sessions"]):
             continue
         try:
             m = tw.weekend_move(sat["date"], sun["date"], long_day["date"], WEATHER_LONG_RIDE_MIN)
@@ -1231,6 +1236,7 @@ def build(today: date | None = None, readiness: dict | None = None, use_lock: bo
         out_days.append({
             "date": day["date"].isoformat(), "weekday": WEEKDAY[day["date"].weekday()],
             "status": day["status"], "max_minutes": day["max_minutes"],
+            "without": sorted(day.get("without") or []),
             "sessions": sessions, "rest": not day["off"] and not sessions,
             "weather": _day_weather(day["date"], sessions),
         })
@@ -1284,9 +1290,9 @@ def summary(plan: dict | None = None) -> str:
         if d["status"] in availability.NO_TRAINING:
             lines.append(f"{head}: no training ({d['status']})")
         elif d["rest"]:
-            lines.append(f"{head}: rest")
+            lines.append(f"{head}: rest" + _no_text(d, " [no {}]"))
         else:
-            limit = f" [max {d['max_minutes']} min]" if d["max_minutes"] else ""
+            limit = (f" [max {d['max_minutes']} min]" if d["max_minutes"] else "") + _no_text(d, " [no {}]")
             parts = [session_text(s, " (pinned)" if s["pinned"] else "")
                      + (f" - {s['note']}" if s["note"] else "") for s in d["sessions"]]
             lines.append(f"{head}{limit}: " + " + ".join(parts))
@@ -1299,6 +1305,12 @@ def summary(plan: dict | None = None) -> str:
 
 
 EMOJI = {"ride": "🚴", "run": "🏃", "gym": "🏋️"}
+NO_WORD = {"ride": "bike", "run": "running", "gym": "gym"}
+
+
+def _no_text(d: dict, fmt: str) -> str:
+    """" [no bike]" for a day without some sports (availability 'restricted')."""
+    return fmt.format("/".join(NO_WORD[x] for x in d.get("without") or [])) if d.get("without") else ""
 
 
 def markdown(plan: dict | None = None) -> str:
@@ -1312,11 +1324,11 @@ def markdown(plan: dict | None = None) -> str:
             continue
         fuel = f"🍝 {d['fuel']['text']}" if d.get("fuel") else None
         if d["rest"]:
-            lines.append(f"{head} - rest")
+            lines.append(f"{head} - rest" + _no_text(d, " (no {})"))
             if fuel:
                 lines.append(fuel)
             continue
-        limit = f" (max {d['max_minutes']} min)" if d["max_minutes"] else ""
+        limit = (f" (max {d['max_minutes']} min)" if d["max_minutes"] else "") + _no_text(d, " (no {})")
         lines.append(f"{head}{limit}")
         for s in d["sessions"]:
             tag = " 📌" if s["pinned"] else " 🔥" if s["hard"] and s["sport"] != "gym" else ""

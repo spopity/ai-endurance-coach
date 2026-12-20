@@ -21,6 +21,9 @@ session the athlete pinned to a date ("long ride on Saturday instead of Tuesday"
 the coach prescribes it on that day unless it's unsafe. A swap is two planned entries.
 A no-training entry on a date removes a planned session there; a planned entry only
 replaces another planned one (it never cancels a sick or away day).
+restricted: training possible, but not some sports (`without`, e.g. ["ride"]: no bike over the
+holidays, ["gym"]: no gym access). It sits beside the day's availability - a day can be limited
+to 45 min AND without the bike - and only replaces another restriction on the same dates.
 """
 import fcntl
 import json
@@ -43,9 +46,12 @@ KINDS = {
     "away": "away - no training",
     "unavailable": "no time - no training",
     "limited": "limited time",
+    "restricted": "some sports not possible",
     "planned": "planned session",
 }
 NO_TRAINING = {"sick", "away", "unavailable"}
+LAYERS = {"planned", "restricted"}   # kinds kept beside a day's availability, not replacing it
+SPORTS = {"ride", "run", "gym"}
 MAX_DAYS = 60
 HISTORY_DAYS = 400  # the plan replays the year
 
@@ -124,7 +130,7 @@ def load(today: date | None = None) -> dict:
 
 
 def add(kind: str, start: date, days: int, max_minutes: int | None = None, note: str = "",
-        session: str | None = None, parts: list[dict] | None = None) -> dict:
+        session: str | None = None, parts: list[dict] | None = None, without: list[str] | None = None) -> dict:
     """Saves `days` consecutive dates from `start`. A new entry replaces the same dates of
     older entries (the latest thing the athlete said wins) - a planned one only those of
     other planned entries. `session` (planned only): what to do that day; `parts` (planned
@@ -138,6 +144,12 @@ def add(kind: str, start: date, days: int, max_minutes: int | None = None, note:
         raise ValueError("limited needs max_minutes")
     if kind == "planned" and not (session or "").strip():
         raise ValueError("planned needs the session")
+    if kind == "restricted":
+        without = sorted(set(without or []))
+        if not without or not set(without) <= SPORTS:
+            raise ValueError(f"restricted needs `without`: some of {', '.join(sorted(SPORTS))}")
+        if set(without) == SPORTS:
+            raise ValueError("no sport left - that is a no-training day (unavailable or away)")
     dates = [(start + timedelta(days=i)).isoformat() for i in range(days)]
     if kind == "planned":
         from core.schedule import make_parts, SPORT   # lazy: core.schedule imports this module
@@ -147,6 +159,7 @@ def add(kind: str, start: date, days: int, max_minutes: int | None = None, note:
     entry = {"id": uuid.uuid4().hex[:8], "kind": kind, "dates": dates,
              "max_minutes": int(max_minutes) if kind == "limited" else None,
              **({"session": session.strip(), "parts": parts} if kind == "planned" else {}),
+             **({"without": without} if kind == "restricted" else {}),
              "note": (note or "").strip(), "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     with _locked():
         data = _read_raw()
@@ -154,14 +167,14 @@ def add(kind: str, start: date, days: int, max_minutes: int | None = None, note:
             blocked = {d for e in data["entries"] if e["kind"] in NO_TRAINING for d in e["dates"]}
             if clash := [d for d in dates if d in blocked]:
                 raise ValueError(f"{', '.join(clash)} is saved as a no-training day - cancel that first")
-        for e in data["entries"]:
-            if kind != "planned" or e["kind"] == "planned":
+        for e in data["entries"]:   # a layer replaces only its own kind; availability never removes a restriction
+            if (e["kind"] == kind) if kind in LAYERS else (e["kind"] != "restricted"):
                 e["dates"] = [d for d in e["dates"] if d not in dates]
         data["entries"] = [e for e in data["entries"] if e["dates"]] + [entry]
         _housekeep(data, date.today())
         _write_raw(data)
     logger.info(f"Availability saved: {kind} {dates[0]}..{dates[-1]}" + (f" (max {max_minutes} min)" if max_minutes else "")
-                + (f": {session}" if kind == "planned" else ""))
+                + (f": {session}" if kind == "planned" else "") + (f" without {without}" if kind == "restricted" else ""))
     return entry
 
 
@@ -196,8 +209,15 @@ def day_status(d: date, data: dict | None = None) -> dict | None:
     availability), or None for a normal day."""
     data = data or load()
     iso = d.isoformat()
-    hits = [e for e in _all_entries(data) if iso in e["dates"] and e["kind"] != "planned"]
+    hits = [e for e in _all_entries(data) if iso in e["dates"] and e["kind"] not in LAYERS]
     return max(hits, key=lambda e: e["created_at"]) if hits else None
+
+
+def without(d: date, data: dict | None = None) -> set[str]:
+    """The sports not possible on day d ("ride", "run", "gym") - from the latest restriction covering it."""
+    data = data or load()
+    hits = [e for e in _all_entries(data) if e["kind"] == "restricted" and d.isoformat() in e["dates"]]
+    return set(max(hits, key=lambda e: e["created_at"]).get("without") or []) if hits else set()
 
 
 def planned_session(d: date, data: dict | None = None, include_past: bool = False) -> dict | None:
@@ -238,6 +258,7 @@ def context(today: date | None = None) -> dict:
                 "from": upcoming[0], "until": upcoming[-1],
                 **({"max_minutes": e["max_minutes"]} if e.get("max_minutes") else {}),
                 **({"session": e["session"]} if e.get("session") else {}),
+                **({"without": e["without"]} if e.get("without") else {}),
                 **({"note": e["note"]} if e.get("note") else {})}
 
     upcoming = [describe(e) for e in sorted(data["entries"], key=lambda e: e["dates"][0])
@@ -247,9 +268,11 @@ def context(today: date | None = None) -> dict:
     while next_free.isoformat() in blocked:
         next_free += timedelta(days=1)
     planned = planned_session(today, data)
+    no = without(today, data)
     return {
         "today": (f"{KINDS[status['kind']]}" + (f", at most {status['max_minutes']} min" if status.get("max_minutes") else "")
-                  if status else "available") + (f" - planned: {planned['session']}" if planned else ""),
+                  if status else "available") + (f", without {'/'.join(sorted(no))}" if no else "")
+                 + (f" - planned: {planned['session']}" if planned else ""),
         "entries": upcoming,
         "next_training_day": next_free.isoformat(),
         "illness_ended": (d.isoformat() if (d := last_illness_end(today, data)) and not (status and status["kind"] == "sick") else None),

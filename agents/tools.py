@@ -441,27 +441,34 @@ def build_availability_tools(turn_id: str | None = None) -> list[StructuredTool]
     from core import availability
 
     class RecordArgs(BaseModel):
-        kind: Literal["sick", "away", "unavailable", "limited"] = Field(description=(
+        kind: Literal["sick", "away", "unavailable", "limited", "restricted"] = Field(description=(
             "sick: ill, no training. away: travelling / away, no training. unavailable: at home but no time "
-            "to train. limited: can train, but only up to max_minutes per day."))
+            "to train. limited: can train, but only up to max_minutes per day. restricted: can train, but some "
+            "sports aren't possible (no bike, no gym access) - list them in `without`. A restriction sits beside "
+            "the other kinds: a day can be limited AND without the bike (two calls)."))
         start_date: str = Field(description="First day, YYYY-MM-DD (usually today: metrics_context.current_date).")
         days: int = Field(description="How many consecutive days, counting start_date (\"3 days\" from today = "
                                       "today and the next 2 dates).")
         max_minutes: Optional[int] = Field(None, description="Only for limited: the most training time per day.")
+        without: Optional[list[Literal["ride", "run", "gym"]]] = Field(None, description=(
+            "Only for restricted: the sports NOT possible, e.g. [\"ride\"] for 'no bike', [\"gym\"] for "
+            "'no gym access'. The plan moves those sessions to other days or drops them; the rest stays."))
         note: str = Field("", description="The athlete's reason in a few words, e.g. 'flu', 'work trip to Vienna'.")
 
     def record_availability(kind: str, start_date: str, days: int, max_minutes: Optional[int] = None,
-                            note: str = "") -> str:
+                            note: str = "", without: Optional[list[str]] = None) -> str:
         start = date.fromisoformat(start_date)
         dropped = [p for d in range(days) if kind in availability.NO_TRAINING
                    and (p := availability.planned_session(start + timedelta(days=d)))]
         try:
-            e = availability.add(kind, start, days, max_minutes, note)
+            e = availability.add(kind, start, days, max_minutes, note, without=without)
         except ValueError as err:
             return f"Not saved: {err}"
         _replan()
         resume = date.fromisoformat(e["dates"][-1]) + timedelta(days=1)
-        what = availability.KINDS[kind] + (f" (at most {max_minutes} min a day)" if kind == "limited" else "")
+        what = availability.KINDS[kind] + (f" (at most {max_minutes} min a day)" if kind == "limited" else "") + (
+            f" (without: {', '.join(e['without'])}; the plan places only the other sports there)"
+            if kind == "restricted" else "")
         return (f"Saved as {what} on exactly these dates: {', '.join(e['dates'])} (entry {e['id']}). "
                 + (f"Normal training resumes automatically on {resume.isoformat()}. " if kind != "limited" else "")
                 + "The week's targets and the next session are being recomputed. Confirm the exact dates to the "
@@ -519,7 +526,8 @@ def build_availability_tools(turn_id: str | None = None) -> list[StructuredTool]
             description=(
                 "Save days the athlete can't train or can only train briefly - call it as soon as they say so "
                 "('I'm sick, no training for 3 days', 'I'm away until Sunday', 'next 4 days I can't train', "
-                "'I only have 40 min today, can I do a shorter version?'). Work out the exact dates from "
+                "'I only have 40 min today, can I do a shorter version?', 'no bike from the 27th to the 3rd, only "
+                "running' -> restricted without [\"ride\"]). Work out the exact dates from "
                 "metrics_context.current_date: 'N days' starts today unless they say otherwise ('from tomorrow', "
                 "'next Tuesday'); 'until Sunday' includes Sunday. A new entry replaces the same dates of older ones."),
         ),

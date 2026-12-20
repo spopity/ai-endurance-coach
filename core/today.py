@@ -103,8 +103,10 @@ def _availability_key(d: date) -> dict:
     data = availability.load()
     st = availability.day_status(d, data)
     pin = availability.planned_session(d, data)
+    no = sorted(availability.without(d, data))
     return {"status": st and st["kind"], "max_minutes": st and st.get("max_minutes"),
-            "pin": pin and pin["session"], **({"pin_parts": pin["parts"]} if pin and pin.get("parts") else {})}
+            "pin": pin and pin["session"], **({"pin_parts": pin["parts"]} if pin and pin.get("parts") else {}),
+            **({"without": no} if no else {})}
 
 
 def _day(d: date, readiness: dict | None, use_lock: bool) -> dict:
