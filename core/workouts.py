@@ -77,6 +77,54 @@ class WorkoutError(Exception):
     pass
 
 
+class NotRemovable(WorkoutError):
+    """An event the automation must not delete: not one of the coach's planned workouts, or already done."""
+
+
+OWN_EVENT_PREFIX = "aicoach-"
+
+
+def _paired_activity(e: dict) -> str | None:
+    """The activity done for planned event `e`: Intervals.icu's pairing (only the events LIST carries it, not
+    GET /events/{id}) or our activities.planned_event_id. Unknown (a lookup failed) counts as paired."""
+    if e.get("paired_activity_id"):
+        return e["paired_activity_id"]
+    try:
+        from core.overview import query
+        rows = query("SELECT external_id FROM activities WHERE planned_event_id = %s LIMIT 1;", (e["id"],))
+        if rows:
+            return rows[0]["external_id"]
+        day = str(e.get("start_date_local") or "")[:10]
+        resp = _api("GET", "/events", params={"oldest": day, "newest": day, "category": "WORKOUT"})
+        resp.raise_for_status()
+        listed = next((x for x in resp.json() if x.get("id") == e["id"]), {})
+        return listed.get("paired_activity_id")
+    except Exception as ex:
+        logger.warning(f"Pairing of event {e.get('id')} unknown ({ex}) - not deleting it")
+        return "unknown"
+
+
+def delete_planned_event(event_id) -> None:
+    """The ONLY way code deletes from the Intervals.icu calendar: a planned workout the coach pushed itself
+    (category WORKOUT, external_id aicoach-...) that no activity is paired with. Activities are never
+    deleted here (they live under /activity, not /events) - an extra, unplanned session is never touched;
+    nor is a workout the athlete added themselves, a note, race or holiday. Gone already (404): fine."""
+    resp = _api("GET", f"/events/{event_id}")
+    if resp.status_code == 404:
+        return
+    if resp.status_code >= 300:
+        raise WorkoutError(f"Intervals.icu said {resp.status_code}: {resp.text[:200]}")
+    e = resp.json()
+    if e.get("category") != "WORKOUT" or not str(e.get("external_id") or "").startswith(OWN_EVENT_PREFIX):
+        raise NotRemovable(f"event {event_id} isn't a workout the coach pushed ({e.get('category')}, "
+                           f"{e.get('name')!r}) - left alone")
+    if paired := _paired_activity(e):
+        raise NotRemovable(f"{e.get('name')!r} is paired with activity {paired} (done) - left alone")
+    resp = _api("DELETE", f"/events/{event_id}")
+    if resp.status_code >= 300 and resp.status_code != 404:
+        raise WorkoutError(f"Intervals.icu said {resp.status_code}: {resp.text[:200]}")
+
+
 # --- steps ---
 # A workout is a list of blocks: (header, reps, [(seconds, target, cue), ...]).
 
@@ -676,8 +724,9 @@ def for_day(d: date | None = None) -> dict:
         try:
             from core.schedule import SPORT, _done
             done_sports = {SPORT[x["kind"]] for x in _done(the_day, the_day)}
-        except Exception as e:
-            logger.warning(f"Done sessions unavailable: {e}")
+        except Exception as e:   # unknown what was done: count every gone session as done - never removed
+            logger.warning(f"Done sessions unavailable - no dropped workout is removed: {e}")
+            done_sports = {stored[k].get("sport") for k in gone}
     for key in gone:   # pushed sessions the plan no longer has: done, or to remove from Intervals
         prev = stored[key]
         done = prev.get("sport") in done_sports
@@ -789,9 +838,7 @@ def remove(d: str | None, kind: str) -> dict:
     day, w = _find(d, kind)
     if not w.get("event_id"):
         raise WorkoutError("Not on Intervals.icu.")
-    resp = _api("DELETE", f"/events/{w['event_id']}")
-    if resp.status_code >= 300 and resp.status_code != 404:
-        raise WorkoutError(f"Intervals.icu said {resp.status_code}: {resp.text[:200]}")
+    delete_planned_event(w["event_id"])
     state = _load(date.fromisoformat(day["date"]))
     if w["in_plan"]:
         w.update(status="skipped", event_id=None, pushed_at=None)
@@ -855,6 +902,8 @@ def remove_dropped(d: date) -> list[str]:
         try:
             remove(d.isoformat(), w["kind"])
             out.append(f"🗑 {w['name'].replace(' (AI coach)', '')} - no longer planned, removed from Intervals.icu")
+        except NotRemovable as e:
+            logger.info(f"Dropped {w['kind']} for {d} kept on Intervals.icu: {e}")
         except Exception as e:
             logger.warning(f"Removing dropped {w['kind']} for {d} failed: {e}")
             out.append(f"⚠️ {w['name'].replace(' (AI coach)', '')} is no longer planned but still on Intervals.icu "

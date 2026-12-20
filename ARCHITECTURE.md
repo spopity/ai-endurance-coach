@@ -1275,6 +1275,14 @@ the last result `state/heal/state.json`, every fix in `state/heal/repairs.jsonl`
   the plan changes - with the bot's "plan changed" message and in the morning sync - and this is the net);
   today's queued workout 15 min after the morning check, or tomorrow's 15 min after the 21:05 evening
   lock, still not there → pushed again; ours there but no longer in the plan → told, never deleted.
+- **What automation may delete** (`workouts.delete_planned_event`, the only calendar delete in the
+  code - a test keeps it so): a planned workout the coach pushed itself (category WORKOUT,
+  `external_id` `aicoach-...`) that no activity is paired with - Intervals.icu's pairing (only the
+  events list carries it) or `activities.planned_event_id`; a pairing that can't be looked up counts
+  as done. Activities are never deleted by automation: an extra, unplanned session (a bonus gym
+  session) is never touched, and neither are the athlete's own calendar entries. The one activity
+  delete is the duplicate copy the athlete taps "Delete the copy" for (§ indoor duplicates). When
+  what was done that day can't be read, no dropped workout is removed.
 - **After a new activity:** every activity of the last 2 days on Intervals.icu is in the database
   40 min after it was first seen missing (else a sync is run); the latest workout has its review
   (§4.7a), rides with power and runs of 5 km+ have best efforts (§4.7c), the latest activity has its

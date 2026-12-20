@@ -194,10 +194,10 @@ def _calendar(day: date) -> list[dict]:
 
 
 def _delete_event(event_id):
+    """Through workouts.delete_planned_event: only the coach's own planned workouts, never one paired with
+    an activity, never an activity."""
     from core import workouts
-    resp = workouts._api("DELETE", f"/events/{event_id}")
-    if resp.status_code >= 300 and resp.status_code != 404:
-        raise RuntimeError(f"Intervals.icu said {resp.status_code}")
+    workouts.delete_planned_event(event_id)
 
 
 def _label(w: dict) -> str:
@@ -225,8 +225,11 @@ def check_calendar(run: Run, today: date, fetch=_calendar):
             if len(evs) < 2:
                 continue
             keep_id = (stored.get(kind) or {}).get("event_id")
-            keep = next((e for e in evs if e["id"] == keep_id), None) or max(evs, key=lambda e: e["id"])
-            extra = [e for e in evs if e is not keep]
+            keep = (next((e for e in evs if e.get("paired_activity_id")), None)    # the done one stays
+                    or next((e for e in evs if e["id"] == keep_id), None) or max(evs, key=lambda e: e["id"]))
+            extra = [e for e in evs if e is not keep and not e.get("paired_activity_id")]
+            if not extra:
+                continue
             name = _label(keep)
 
             def fix(extra=extra, keep=keep, kind=kind, day=day):
