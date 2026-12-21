@@ -481,7 +481,8 @@ def build_availability_tools(turn_id: str | None = None) -> list[StructuredTool]
         session: str = Field(description="One line: sport, duration and intensity/targets (watts for rides, HR or feel "
                                           "for runs), e.g. 'Long endurance ride 3 h Zone 2 (157-211 W)'. The FULL "
                                           "session as planned: no readiness trims ('~20% lighter', 'trimmed', one rep "
-                                          "fewer) - readiness is applied in code on the day itself.")
+                                          "fewer) - readiness is applied in code on the day itself, except to a change for TODAY: "
+                                          "once applied, that one is done as written (no amber trim on top).")
         kind: Literal[PIN_KINDS] = Field(description=KINDS_DOC)
         addon: Optional[str] = Field(None, description="Only when the day has a second session (always gym), in "
                                                         "one line, e.g. 'Light full-body strength 30 min, 2 sets, "
@@ -508,7 +509,9 @@ def build_availability_tools(turn_id: str | None = None) -> list[StructuredTool]
         return (f"Proposal #{p['id']} for {day} saved as PENDING: {p['session']}. Planned as: {parts_label(parts)} - "
                 "if that isn't what you meant, call again with the right kind. Nothing has changed yet - the athlete "
                 "sees Apply / Discard under your reply (all days of this conversation together); Apply pins it to "
-                "that day, and readiness is applied on the day itself. Tell them that in one short line, with the "
+                "that day, and readiness is applied on the day itself - except for a change to TODAY, which is "
+                "done as written once applied (the athlete's call: no amber trim on top, the warm-up test stays; "
+                "this is how the athlete overrides today's trim, e.g. 2x10 back to 3x10). Tell them that in one short line, with the "
                 "date(s); don't claim it's already planned.")
 
     def cancel_availability(entry_id: Optional[str] = None, from_date: Optional[str] = None) -> str:

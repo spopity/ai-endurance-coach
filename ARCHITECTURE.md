@@ -446,6 +446,13 @@ the evening before, and the morning doesn't re-decide it.
   - Before the morning check, a night sync can't change the evening lock through readiness.
 - **During the day** an amber step-down of any locked day is a proposal too, sent once as a reply to
   the morning message; red still applies at once.
+- **The athlete can override today's trim from the chat** (2026-12-21: 3x10 asked for and applied,
+  still shown and pushed as the amber 2x10). A chat change applied for today itself is saved with
+  `as_is` (`next_session._resolve` -> `availability.add(..., as_is=True)`): the athlete decided with
+  today's readiness known, like Keep. `schedule.build` then applies no amber trim to it (the note says
+  "kept as you asked", warm-up test included; red and tests behave as before), and `as_is` is part of
+  `today._availability_key`, so applying the same text again still re-lays today out. A pin applied
+  for a later day is trimmed by that day's readiness as before.
 - **Measured:** the self-check checks that tomorrow = its evening lock, and gives a notice when more
   than 2 mornings in 7 days changed the evening's session. `night_arrival` takes the morning check's
   time as the decision time for evening locks.

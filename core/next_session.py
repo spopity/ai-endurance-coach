@@ -334,8 +334,11 @@ def _resolve(pid: int, status: str) -> dict:
             day = g["day"] or date.fromisoformat(availability.context(today)["next_training_day"])
             if day < today:
                 raise ProposalError(f"{day} is already past - ask the coach again.")
+            # Applied for today itself: the athlete decided with today's readiness known, so the
+            # session is done as written - no amber trim on top (2026-12-21: 3x10 asked for and
+            # applied, still shown and pushed as the trimmed 2x10).
             availability.add("planned", day, 1, note=g["note"] or "agreed in chat", session=g["session"],
-                             parts=g.get("parts"))
+                             parts=g.get("parts"), as_is=day == today)
     conn = get_connection()
     try:
         with conn.cursor() as cur:

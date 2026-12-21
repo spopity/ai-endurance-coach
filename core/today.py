@@ -106,6 +106,7 @@ def _availability_key(d: date) -> dict:
     no = sorted(availability.without(d, data))
     return {"status": st and st["kind"], "max_minutes": st and st.get("max_minutes"),
             "pin": pin and pin["session"], **({"pin_parts": pin["parts"]} if pin and pin.get("parts") else {}),
+            **({"as_is": True} if pin and pin.get("as_is") else {}),
             **({"without": no} if no else {})}
 
 

@@ -352,7 +352,7 @@ def _days(start: date, avail: dict, n: int = DAYS) -> list[dict]:
         out.append({"date": d, "status": kind, "max_minutes": st.get("max_minutes") if st else None,
                     "without": availability.without(d, avail),
                     "off": kind in availability.NO_TRAINING, "pin": pin and pin["session"],
-                    "pin_parts": pin_parts(pin), "sessions": []})
+                    "pin_parts": pin_parts(pin), "pin_as_is": bool(pin and pin.get("as_is")), "sessions": []})
     return out
 
 
@@ -368,6 +368,9 @@ AMBER_HARD_NOTE = "amber readiness: one rep fewer ({change}), start with the war
 AMBER_HARD_NOTE_KEPT = "amber readiness: start with the warm-up test (already the shortest main set)"
 AMBER_EASY_NOTE = "amber readiness: ~20% shorter, start with the warm-up test"
 AMBER_GYM_NOTE = "amber readiness: same lifts, ~20% lighter weights"
+# A session the athlete applied for today itself (availability `as_is`): done as written, no trim.
+AMBER_AS_IS_NOTE = ("amber readiness: kept as you asked - start with the warm-up test; "
+                    "if HR runs high or the legs feel heavy, stop a rep early")
 AMBER_TEST_NOTE = ("amber readiness: a test needs fresh legs - go only if the warm-up steps feel normal; "
                    "if not, ride easy and ask the coach to move the test")
 RED_TEST_NOTE = "red readiness: no test today - ride easy or rest, and ask the coach to move the test"
@@ -1203,6 +1206,8 @@ def build(today: date | None = None, readiness: dict | None = None, use_lock: bo
             note = adjust = None
             if day is first and level in ("amber", "red") and pinned and k in TESTS:
                 note = AMBER_TEST_NOTE if level == "amber" else RED_TEST_NOTE   # a test isn't trimmed
+            elif day is first and level == "amber" and pinned and day.get("pin_as_is"):
+                note = AMBER_AS_IS_NOTE if SPORT[k] != "gym" else None   # the athlete's call today: as written
             elif day is first and level == "amber" and SPORT[k] != "gym":
                 if k in HARD:            # pinned too: the trim goes into the text the workout is built from
                     detail, change = amber_text(detail)

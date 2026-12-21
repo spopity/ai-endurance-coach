@@ -130,12 +130,15 @@ def load(today: date | None = None) -> dict:
 
 
 def add(kind: str, start: date, days: int, max_minutes: int | None = None, note: str = "",
-        session: str | None = None, parts: list[dict] | None = None, without: list[str] | None = None) -> dict:
+        session: str | None = None, parts: list[dict] | None = None, without: list[str] | None = None,
+        as_is: bool = False) -> dict:
     """Saves `days` consecutive dates from `start`. A new entry replaces the same dates of
     older entries (the latest thing the athlete said wins) - a planned one only those of
     other planned entries. `session` (planned only): what to do that day; `parts` (planned
     only): [{kind, text}] as the coach structured it (core/schedule.make_parts) - without, the
-    text's reading is stored, so the plan reads the pin the way it was shown at Apply."""
+    text's reading is stored, so the plan reads the pin the way it was shown at Apply. `as_is`
+    (planned only): the athlete applied it on the day itself, with that day's readiness known - the
+    amber trim isn't applied to it (core/schedule.build), like Keep on an amber proposal."""
     if kind not in KINDS:
         raise ValueError(f"Unknown kind {kind!r} - one of {', '.join(KINDS)}")
     if not 1 <= days <= MAX_DAYS:
@@ -159,6 +162,7 @@ def add(kind: str, start: date, days: int, max_minutes: int | None = None, note:
     entry = {"id": uuid.uuid4().hex[:8], "kind": kind, "dates": dates,
              "max_minutes": int(max_minutes) if kind == "limited" else None,
              **({"session": session.strip(), "parts": parts} if kind == "planned" else {}),
+             **({"as_is": True} if kind == "planned" and as_is else {}),
              **({"without": without} if kind == "restricted" else {}),
              "note": (note or "").strip(), "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     with _locked():
