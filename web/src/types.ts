@@ -170,7 +170,7 @@ export interface PlanWeek {
   done: Record<SessionKind, number> | null;
   load: number | null;
   races: { name: string | null; date: string; priority: string | null }[];
-  tests?: { test: string; title: string; why: string }[];
+  tests?: { test: string; title: string; why: string; held?: string }[];
 }
 
 export type FocusMode = "cycling" | "dual";

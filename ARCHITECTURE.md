@@ -605,7 +605,17 @@ every sync.
   recovery week, in place of an easy ride, on Fri-Sun). Day-level rules: never within 14 days
   of an illness, never on an amber/red first day (a later day of the week is fine), the CS test
   not under a running limit. Both are recognised afterwards by the activity name
-  (`FTP_TEST_NAME`, `RUN_TEST_NAME`: "FTP test", "CS test"; a newly set FTP counts as tested).
+  (`FTP_TEST_NAME`, `RUN_TEST_NAME`: "FTP test", "CS test"; a newly set FTP counts as tested)
+  and by the tests `core/fitness_tests.py` recorded, which also read the planned workout's name,
+  so a test left as "Morning Run" counts (`_recorded_tests`, `_last_test`, 2026-12-21). A test
+  recorded as not usable never counts as tested, even when named: it stays due (a retest).
+- **The week's test as the plan decided it** (2026-12-21: the "This week" card showed a CS test the
+  plan had held back under a running limit). Each week of `build()` carries `test`: `{test,
+  planned}` when it is in the days (pinned too), `{test, held: why}` when the calendar put it there
+  but a day-level rule kept it out (`_test_hold`: the running limit with its reason, an illness, no
+  session to replace, no room). For the current week the dashboard card (`plan._this_week_tests`),
+  the coach's test calendar line and the Telegram plan show that decision: a held test is shown as
+  held with why, and a calendar test the plan doesn't have isn't shown.
 - **Long-ride progression:** 15 min over the longest ride of the last 30 days (30 min while the
   progress check asks for volume, §4.12), between 2 and 4 h; 75-90 min in a deload week. In Build
   and race prep it ends with 2x10 min sweet spot in the last 40 min (durability), and every 6

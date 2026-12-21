@@ -140,4 +140,6 @@ def summary(items: list[dict] | None = None) -> str:
     if not items:
         return "Test calendar: no test in the coming weeks."
     return "Test calendar (from the long-term plan): " + "; ".join(
-        f"{i['title']} in the week of {i['week']} ({i['why']})" for i in items[:4]) + "."
+        f"{i['title']} in the week of {i['week']} ({i['why']})"
+        + (f" - HELD this week by the 7-day plan: {i['held']}; don't prescribe it" if i.get("held") else "")
+        for i in items[:4]) + "."

@@ -96,9 +96,13 @@ function WeekTile({ w, scale }: { w: PlanWeek; scale: number }) {
       </div>
       <SessionChips w={w} />
       {(w.tests ?? []).map((t) => (
-        <div key={t.test} className="flex items-center gap-1 text-[11px] text-violet-300" title={t.why}>
+        <div
+          key={t.test}
+          className={`flex items-center gap-1 text-[11px] ${t.held ? "text-slate-500" : "text-violet-300"}`}
+          title={t.held ? `Held: ${t.held}` : t.why}
+        >
           <FlaskConical size={11} />
-          <span className="truncate">{t.title}</span>
+          <span className="truncate">{t.held ? `${t.title} – held: ${t.held}` : t.title}</span>
         </div>
       ))}
       {w.races.map((r) => (

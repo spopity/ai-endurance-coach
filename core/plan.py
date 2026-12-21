@@ -125,6 +125,29 @@ def _lever(sessions: dict | None, monday: date, block: dict, mode: str) -> dict 
         return sessions
 
 
+def _this_week_tests(tests: list[dict], this_monday: date) -> list[dict]:
+    """This week's test as the 7-day plan decided it, not as the calendar projects it (2026-12-21:
+    the week card showed a CS test the plan had held back - running limited after a +79% week).
+    Held: kept with `held` (why); not in the plan at all (done, pinned elsewhere): left out."""
+    try:
+        from core import schedule
+        from core.testing import TITLE
+        week = next((w for w in schedule.week_ahead()["weeks"] if w["monday"] == this_monday.isoformat()), None)
+    except Exception as e:
+        logger.warning(f"7-day plan unavailable for this week's test: {e}")
+        return tests
+    if week is None:
+        return tests
+    rest = [x for x in tests if x["week"] != this_monday.isoformat()]
+    t = week.get("test")
+    if not t:
+        return rest
+    cal = next((x for x in tests if x["week"] == this_monday.isoformat() and x["test"] == t["test"]), {})
+    why = cal.get("why") or ("pinned by you" if t.get("planned") else None)
+    return [{"week": this_monday.isoformat(), "test": t["test"], "title": TITLE[t["test"]], "why": why,
+             **({"held": t["held"]} if t.get("held") else {})}] + rest
+
+
 def upcoming_plan(weeks: int = 8) -> list[dict]:
     this_monday = date.today() - timedelta(days=date.today().weekday())
     last_sunday = this_monday + timedelta(weeks=weeks, days=-1)
@@ -141,6 +164,7 @@ def upcoming_plan(weeks: int = 8) -> list[dict]:
     except Exception as e:
         logger.warning(f"Test calendar unavailable: {e}")
         tests = []
+    tests = _this_week_tests(tests, this_monday)
 
     out = []
     for i in range(weeks):
@@ -164,7 +188,8 @@ def upcoming_plan(weeks: int = 8) -> list[dict]:
             "done": done if current else None,
             "load": load_so_far if current else None,
             "races": races.get(start, []),
-            "tests": [{"test": x["test"], "title": x["title"], "why": x["why"]} for x in tests
+            "tests": [{"test": x["test"], "title": x["title"], "why": x["why"],
+                       **({"held": x["held"]} if x.get("held") else {})} for x in tests
                       if x["week"] == start.isoformat()],
         })
     return out
@@ -201,7 +226,7 @@ def plan_summary() -> str:
     try:
         from core import testing, thresholds
         lines.append(thresholds.summary())
-        lines.append(testing.summary())
+        lines.append(testing.summary(_this_week_tests(testing.calendar(), today - timedelta(days=today.weekday()))))
     except Exception as e:
         logger.warning(f"Thresholds / test calendar unavailable: {e}")
     try:

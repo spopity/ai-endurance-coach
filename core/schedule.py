@@ -558,6 +558,17 @@ def _test_ok(test: str, on: date, run_limit: str, avail: dict, days: list[dict])
     return not (ill and (on - ill).days < TEST_AFTER_ILLNESS_DAYS)
 
 
+def _test_hold(test: str, on: date, run_limit: str, avail: dict, readiness: dict) -> str:
+    """Why a test the calendar put in this week isn't in the plan (the week card says so)."""
+    if test == "run_test" and run_limit != "none":
+        why = "; ".join((readiness.get("running") or {}).get("reasons") or [])
+        return "running is limited this week" + (f" ({why})" if why else "")
+    ill = availability.last_illness_end(on, avail)
+    if ill and (on - ill).days < TEST_AFTER_ILLNESS_DAYS:
+        return "too soon after the illness"
+    return "no session of its sport left to replace this week"
+
+
 def _durability_test_due(on: date, t: dict, info: dict, level: str, avail: dict) -> bool:
     """A durability test (the long ride as Zone 2 + 20 min all-out) every DURABILITY_TEST_EVERY_DAYS
     in Build / race prep: not in a deload week, not on an amber/red week, not soon after an illness."""
@@ -572,6 +583,24 @@ def _durability_test_due(on: date, t: dict, info: dict, level: str, avail: dict)
 
 
 # --- concrete targets ---
+
+def _recorded_tests() -> list[dict]:
+    """The tests core/fitness_tests.py recognised (by the planned workout's name too, so a test left
+    as 'Morning Run' counts - 2026-12-21) with their verdict: [{kind, day, valid}]."""
+    try:
+        return query("SELECT kind, day, valid FROM fitness_tests WHERE day > now() - interval '400 days';")
+    except Exception as e:
+        logger.warning(f"Recorded fitness tests unavailable: {e}")
+        return []
+
+
+def _last_test(named: list[date], kinds: set[str], recorded: list[dict]) -> date | None:
+    """The last test day: a valid recorded test, or an activity named as a test - unless that day's
+    test was recorded as not usable (then it's still due: a retest, never counted as tested)."""
+    bad = {r["day"] for r in recorded if r["kind"] in kinds and not r["valid"]}
+    days = [r["day"] for r in recorded if r["kind"] in kinds and r["valid"]] + [d for d in named if d not in bad][:1]
+    return max(days) if days else None
+
 
 def _targets() -> dict:
     """Training FTP and the run heart-rate zones (tops of Z1..Z4) from the latest run."""
@@ -590,12 +619,15 @@ def _targets() -> dict:
     names = query("""SELECT type, name, (start_time AT TIME ZONE %s)::date AS day, moving_time_sec FROM activities
                      WHERE superseded_by IS NULL AND type IN ('Ride', 'VirtualRide', 'GravelRide', 'MountainBikeRide', 'Run', 'TrailRun')
                        AND start_time > now() - interval '400 days' ORDER BY start_time DESC;""", (str(TZ),))
-    last_ftp = next((r["day"] for r in names if r["type"] in RIDE_TYPES and FTP_TEST_NAME.search(r["name"] or "")), None)
+    tests = _recorded_tests()
+    last_ftp = _last_test([r["day"] for r in names if r["type"] in RIDE_TYPES and FTP_TEST_NAME.search(r["name"] or "")],
+                          {"ramp", "ftp20"}, tests)
     if profile.get("ftp_updated"):   # a newly set FTP counts as tested (core/metrics.training_ftp)
         last_ftp = max(d for d in (last_ftp, date.fromisoformat(profile["ftp_updated"])) if d)
-    last_run = next((r["day"] for r in names if r["type"] in RUN_TYPES and RUN_TEST_NAME.search(r["name"] or "")), None)
-    last_dur = next((r["day"] for r in names if r["type"] in RIDE_TYPES and DURABILITY_TEST_NAME.search(r["name"] or "")),
-                    None)
+    last_run = _last_test([r["day"] for r in names if r["type"] in RUN_TYPES and RUN_TEST_NAME.search(r["name"] or "")],
+                          {"cs"}, tests)
+    last_dur = _last_test([r["day"] for r in names if r["type"] in RIDE_TYPES
+                           and DURABILITY_TEST_NAME.search(r["name"] or "")], {"durability"}, tests)
     recent = [r["moving_time_sec"] / 60 for r in names if r["type"] in RUN_TYPES and r["moving_time_sec"]
               and r["day"] >= _today() - timedelta(days=30)]
     rides = [r["moving_time_sec"] / 60 for r in names if r["type"] in RIDE_TYPES and r["moving_time_sec"]
@@ -1158,12 +1190,17 @@ def build(today: date | None = None, readiness: dict | None = None, use_lock: bo
                 info["_test"] = (test, reason)
                 if reason == "end_of_recovery":
                     late = frozenset({test})
+            elif not any(test in d["sessions"] for d in days):   # (already planned earlier: not held)
+                info["_test_held"] = (test, _test_hold(test, max(monday, today), run_limit, avail, readiness))
         if not info.get("_test") and "long_ride" in todo and \
                 _durability_test_due(max(monday, today), t, info, week_level, avail):
             info["_durability_test"] = True
         # A test needs fresh legs: not on an amber/red first day (later days of the week are fine).
         no_test = frozenset({first["date"]}) if first and level != "green" else frozenset()
-        dropped += [(monday, k) for k in _layout(seg, todo, hard_before, no_hard, no_test, late)]
+        lost = _layout(seg, todo, hard_before, no_hard, no_test, late)
+        dropped += [(monday, k) for k in lost]
+        if info.get("_test") and info["_test"][0] in lost:
+            info["_test_held"] = (info.pop("_test")[0], "no room left this week")
         hard_before |= {d["date"] for d in seg if any(s in HARD for s in d["sessions"])}
         info["monday"] = monday
         weeks.append(info)
@@ -1257,10 +1294,24 @@ def build(today: date | None = None, readiness: dict | None = None, use_lock: bo
         "planned_done": [{"date": d["day"].isoformat(), "session": TITLES[d["kind"]], "compliance": d["compliance"]}
                          for d in done_week if d.get("compliance") is not None],
         "weeks": [{"monday": w["monday"].isoformat(), "phase": w.get("phase"), "deload": w.get("deload"),
-                   "mix": w.get("mix")} for w in weeks],
+                   "mix": w.get("mix"), "test": _week_test(w, days)} for w in weeks],
         "days": out_days,
         "dropped": [{"week": m.isoformat(), "session": TITLES[k]} for m, k in dropped],
     }
+
+
+def _week_test(info: dict, days: list[dict]) -> dict | None:
+    """The week's test as the plan decided it: {test, planned} or {test, held: why}; a pinned test
+    counts as planned. None: no test this week (the calendar may still project one later)."""
+    monday = info["monday"]
+    week = [d for d in days if monday <= d["date"] <= monday + timedelta(days=6)]
+    placed = next((k for d in week for k in d["sessions"] if k in TESTS), None)
+    if placed:
+        return {"test": placed, "planned": True}
+    if info.get("_test_held"):
+        test, why = info["_test_held"]
+        return {"test": test, "planned": False, "held": why}
+    return None
 
 
 def _add_daily_fuel(out_days: list[dict], weight: float | None):
@@ -1351,7 +1402,11 @@ def markdown(plan: dict | None = None) -> str:
         def visible(x):
             week = [(date.fromisoformat(x["week"]) + timedelta(days=i)).isoformat() for i in range(7)]
             return any((x["test"], d) in shown for d in week)
-        nxt = [x for x in testing.calendar(8) if not visible(x)][:2]
+        held = [w["test"] for w in plan["weeks"][:1] if (w.get("test") or {}).get("held")]
+        for t in held:
+            lines.append(f"🧪 {testing.TITLE[t['test']]} held this week: {t['held']}.")
+        nxt = [x for x in testing.calendar(8) if not visible(x)
+               and not any(x["test"] == t["test"] and x["week"] == plan["weeks"][0]["monday"] for t in held)][:2]
         if nxt:
             lines.append("🧪 Next tests: " + "; ".join(f"{x['title']} week of {x['week'][8:]}.{x['week'][5:7]}."
                                                        for x in nxt))
