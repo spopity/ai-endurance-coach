@@ -75,3 +75,67 @@ def test_restricted_needs_sports(store):
         store.add("restricted", date.today(), 1)
     with pytest.raises(ValueError):
         store.add("restricted", date.today(), 1, without=["ride", "run", "gym"])
+
+
+def test_no_gym_today_after_training_drops_the_kept_gym(week, today_plan):
+    """2026-12-21: 'I won't manage the gym today' after the morning ride - heavy legs stayed on the
+    dashboard and Intervals.icu, because today's kept sessions ignored the restriction."""
+    from conftest import done
+    today_plan[MONDAY] = ["bike_q", "gym_legs"]
+    plan = week(done=[done(MONDAY, "bike_q")], entries=[restricted([MONDAY], ["gym"])])
+    first = plan["days"][0]
+    assert first["date"] == MONDAY.isoformat() and first["sessions"] == []
+    assert not any(SPORT[s["kind"]] == "gym" for d in plan["days"][:1] for s in d["sessions"])
+
+
+def test_gym_counts_against_a_limited_day(week):
+    """2026-12-21: heavy legs (40-45 min) went on a 45-min day on top of the sweet spot ride."""
+    days = [MONDAY + timedelta(days=i) for i in range(7)]
+    plan = week(entries=[entry("limited", days, max_minutes=45)])
+    for d in plan["days"]:
+        from core.schedule import GYM_NEEDS, NEEDS
+        used = sum(NEEDS.get(s["kind"], 0) for s in d["sessions"]) + sum(
+            GYM_NEEDS.get(s["kind"], 0) for s in d["sessions"])
+        assert used <= 45, d
+
+
+def test_lock_with_a_restricted_sport_is_laid_out_again(monkeypatch):
+    from datetime import date
+    from core import today
+    d = date(2026, 12, 21)
+    avail = {"status": None, "max_minutes": None, "pin": None, "without": ["gym"]}
+    lock = {"date": d.isoformat(), "version": 3, "level": "green", "availability": dict(avail), "history": [],
+            "sessions": [{"kind": "gym_legs", "sport": "gym", "title": "Gym - heavy legs", "detail": "x", "note": None}]}
+    saved = []
+    monkeypatch.setattr(today, "load", lambda d=None: lock)
+    monkeypatch.setattr(today, "_save", lambda p: saved.append(p))
+    monkeypatch.setattr(today, "_readiness", lambda: {"level": "green", "verdict": "ok"})
+    monkeypatch.setattr(today, "_availability_key", lambda d: dict(avail))
+    monkeypatch.setattr(today, "_day", lambda d, r, use_lock: {"status": "available", "max_minutes": None, "sessions": []})
+    import core.schedule as sch
+    monkeypatch.setattr(sch, "kinds_left", lambda d, ks: ks)
+    out = today.check(d)
+    assert out and out["plan"]["sessions"] == [] and out["plan"]["version"] == 4
+    assert out["reason"] == "today's availability rules out a locked session"
+
+
+def test_relaid_lock_keeps_what_was_done_today(monkeypatch):
+    """2026-12-21: re-laid out after the ride, the lock lost the ride - the Last 7 days card showed
+    today as rest with the ride as an extra instead of Bike quality done."""
+    from datetime import date
+    from core import today
+    d = date(2026, 12, 21)
+    ride = {"kind": "bike_q", "sport": "ride", "title": "Bike quality", "detail": "3x10", "note": None}
+    gym = {"kind": "gym_legs", "sport": "gym", "title": "Gym - heavy legs", "detail": "x", "note": None}
+    lock = {"date": d.isoformat(), "version": 2, "level": "green", "availability": {"pin": "x"}, "history": [],
+            "sessions": [ride, gym]}
+    monkeypatch.setattr(today, "load", lambda d=None: lock)
+    monkeypatch.setattr(today, "_save", lambda p: None)
+    monkeypatch.setattr(today, "_readiness", lambda: {"level": "green", "verdict": "ok"})
+    monkeypatch.setattr(today, "_availability_key", lambda d: {"pin": None, "without": ["gym"]})
+    monkeypatch.setattr(today, "_day", lambda d, r, use_lock: {"status": "available", "max_minutes": None, "sessions": []})
+    import core.schedule as sch
+    monkeypatch.setattr(sch, "kinds_left", lambda d, ks: [k for k in ks if k != "bike_q"])   # the ride is done
+    out = today.check(d)
+    assert [s["kind"] for s in out["plan"]["sessions"]] == ["bike_q"]
+    assert out["before"].startswith("Gym")

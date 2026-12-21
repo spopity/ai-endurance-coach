@@ -281,6 +281,10 @@ def check(d: date | None = None) -> dict | None:
         reasons.append(f"readiness is {r['level']} now ({r['verdict']})")
     if avail != plan.get("availability"):
         reasons.append("today's availability changed")
+    elif any(s.get("sport") in avail.get("without", ()) for s in plan["sessions"]):
+        # The lock still holds a sport the day is without (2026-12-21: heavy legs stayed after "no gym
+        # today" - laid out before the fix in core/schedule.build): lay it out again.
+        reasons.append("today's availability rules out a locked session")
     if not reasons:
         return None
     reason = "; ".join(reasons)
@@ -306,7 +310,10 @@ def check(d: date | None = None) -> dict | None:
         return None
     before = summary(current)
     plan["version"] += 1
-    plan.update(status=fresh["status"], max_minutes=fresh["max_minutes"], sessions=fresh["sessions"],
+    # What is done today stays in the day's record (2026-12-21: re-laid out after the ride, the lock
+    # lost the ride, and the "Last 7 days" card showed today as rest with the ride as an extra).
+    kept = [s for s in plan["sessions"] if s["kind"] not in left]
+    plan.update(status=fresh["status"], max_minutes=fresh["max_minutes"], sessions=kept + fresh["sessions"],
                 why=None, reason=reason)
     plan["history"].append({"version": plan["version"], "at": _now(), "reason": reason,
                             "sessions": summary(fresh["sessions"])})

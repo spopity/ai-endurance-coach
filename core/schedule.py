@@ -61,6 +61,8 @@ SPORT = {"bike_q": "ride", "long_ride": "ride", "ride": "ride", "run_q": "run", 
 # Minutes a day needs for the session (limited days).
 NEEDS = {"bike_q": 45, "run_q": 35, "long_ride": 90, "long_run": 50, "ride": 30, "run": 25, "ftp_test": 70,
          "run_test": 65}
+# A gym session's shortest useful version, for a limited day's minutes (the day's total, endurance included).
+GYM_NEEDS = {"gym_legs": 40, "gym_upper": 30, "gym_core": 25}
 # Key sessions, most important first, and how much keeping each one is worth to the layout.
 KEY_WEIGHT = {"ftp_test": 105, "bike_q": 100, "run_test": 95, "run_q": 90, "long_ride": 80, "long_run": 70}
 # Tests: which week comes from the test calendar (core/testing.py, by the long-term plan); here
@@ -510,8 +512,12 @@ def _layout(days: list[dict], todo: list[str], hard_before: set[date], no_hard: 
     # the rest on easy or rest days, one gym session a day.
     hard_days = {d["date"] for d in days if any(s in HARD for s in d["sessions"])} | hard_before
     for g in gym:
-        def ok(day):
-            return (not day["off"] and "gym" not in day.get("without", ())
+        def ok(day, g=g):
+            # A limited day's minutes are the whole day's (2026-12-21: heavy legs 40-45 min went on the
+            # 45-min Christmas Day on top of the sweet spot ride).
+            room = day["max_minutes"] is None or \
+                sum(NEEDS.get(s, 0) for s in day["sessions"]) + GYM_NEEDS.get(g, 30) <= day["max_minutes"]
+            return (not day["off"] and "gym" not in day.get("without", ()) and room
                     and not any(SPORT[s] == "gym" for s in day["sessions"]))
         if g == "gym_legs":
             cands = [d for d in days if ok(d) and "bike_q" in d["sessions"]] or \
@@ -1107,6 +1113,11 @@ def build(today: date | None = None, readiness: dict | None = None, use_lock: bo
     if keep_today is not None and availability.day_status(today, avail) and \
             availability.day_status(today, avail)["kind"] in availability.NO_TRAINING:
         keep_today = None
+    if keep_today:
+        # A sport today is without (restricted, e.g. "I won't manage the gym today") leaves the kept day
+        # too (2026-12-21: heavy legs stayed on the dashboard and Intervals.icu after "no gym today").
+        no = availability.without(today, avail)
+        keep_today = [k for k in keep_today if SPORT[k] not in no]
     if keep_today is not None:
         start = today
     else:

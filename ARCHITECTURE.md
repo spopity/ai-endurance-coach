@@ -453,6 +453,10 @@ the evening before, and the morning doesn't re-decide it.
   "kept as you asked", warm-up test included; red and tests behave as before), and `as_is` is part of
   `today._availability_key`, so applying the same text again still re-lays today out. A pin applied
   for a later day is trimmed by that day's readiness as before.
+- **A re-laid day keeps what is done** (`today.check`): the new version is the sessions already done
+  today (from the lock) plus the fresh layout of what is left - the lock is the day's record, which
+  the "Last 7 days" card grades (2026-12-21: re-laid out after the ride, today showed as rest with
+  the ride as an extra).
 - **Measured:** the self-check checks that tomorrow = its evening lock, and gives a notice when more
   than 2 mornings in 7 days changed the evening's session. `night_arrival` takes the morning check's
   time as the decision time for evening locks.
@@ -990,7 +994,13 @@ service flow chart, busy hours, per-component token table, and the latest calls.
   beside the day's availability (a day can be limited to 45 min AND without the bike) and only a
   newer restriction replaces it; a change re-locks the day like any availability change. Added
   2026-12-20: before, "no bike, running only" couldn't be saved and the coach offered to pin 8 days
-  by hand. The supervisor sends every such message to
+  by hand. A restriction saved for today after training has started also takes the sport out of
+  today's kept sessions (`build`: `keep_today` minus `without`), and `today.check` re-lays out a
+  lock that still holds a sport the day is without - the dropped workout then leaves Intervals.icu
+  (`workouts.remove_dropped`). 2026-12-21: "I won't manage the gym today" after the ride left heavy
+  legs on the dashboard and Intervals.icu. Gym also counts against a limited day's minutes
+  (`GYM_NEEDS`: legs 40, upper 30, core 25 min, on top of the endurance `NEEDS`): heavy legs had gone
+  on the 45-min Christmas Day next to the sweet spot ride. The supervisor sends every such message to
   `ai_coach`. Every read moves fully past entries to `history` (kept 400 days for the
   replay and the after-illness return), so normal training resumes by itself. A change
   re-plans the week and the next session (`next_session.replan()`). The coach never

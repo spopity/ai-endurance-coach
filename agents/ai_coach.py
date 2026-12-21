@@ -106,7 +106,12 @@ AVAILABILITY_RULE_CHAT = (
     "(no bike, no gym access - kind restricted), call "
     "`record_availability` right away with the exact dates, then confirm those dates and when normal training "
     "resumes; if they say it ended early, call `cancel_availability`. When they move or swap sessions between days (or agree to your suggestion to), "
-    "propose each one with `plan_session` - one call per date; the athlete applies them with a button."
+    "propose each one with `plan_session` - one call per date; the athlete applies them with a button. "
+    "A sport dropped for a day (restricted) leaves that day's plan, the dashboard and Intervals.icu on its own - "
+    "workouts the plan drops are removed from Intervals.icu automatically, so never tell the athlete to delete "
+    "one by hand, and don't cancel a pinned session to remove one part of it: record the restriction. Before "
+    "asking about availability (time, gym access, a bike), read `availability`: what is saved there is answered "
+    "(e.g. restricted days without gym = no gym those days) - never ask it again."
 )
 AVAILABILITY_RULE_NO_CHAT = ""
 
