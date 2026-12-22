@@ -1175,7 +1175,9 @@ planned as a heavy-legs gym day). The self-check looks for these first.
     says a session title twice ("Gym - heavy legs: Gym - heavy legs: ..."; `schedule.session_text`
     drops a title the detail already starts with, as a pinned part the coach wrote often does);
   - tomorrow as the morning check would lay it out (green, from what is known tonight) keeps the
-    same rules.
+    same rules. Green keeps tonight's running limit (it comes from the weeks' run volume, not the
+    night): without it the preview placed a CS test the plan holds, found no room and called it
+    dropped (2026-12-21).
   A check that crashes is a problem of its own. `problems` are bugs; `notices` are worth knowing.
 - **When:** 21:00 Bratislava time (`ai-coach-selfcheck.timer`, `--notify`: Telegram for problems
   and notices not reported yet, once each), and after every commit (`deploy/post-commit`, prints

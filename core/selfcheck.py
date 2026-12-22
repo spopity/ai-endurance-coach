@@ -325,7 +325,12 @@ def run(now: datetime | None = None) -> dict:
             r.guard("workouts", check_workouts, r, plan, today)
             r.guard("what the athlete reads", check_surfaces, r, plan, today)
         tomorrow = today + timedelta(days=1)
-        preview = r.guard("tomorrow builds", schedule.build, tomorrow, {"level": "green"}, False)
+        # Green, but with tonight's running limit: it comes from the last weeks' run volume and is still
+        # there in the morning (2026-12-21: without it the preview placed the held CS test, found no room
+        # and reported it as dropped).
+        limit = (plan or {}).get("running_limit") or "none"
+        morning = {"level": "green", **({"running": {"limit": limit}} if limit != "none" else {})}
+        preview = r.guard("tomorrow builds", schedule.build, tomorrow, morning, False)
         if preview:
             r.guard("tomorrow's rules", check_days, r, preview, "tomorrow", tomorrow, [])
             r.guard("availability intact after tomorrow", check_availability, r, today)
