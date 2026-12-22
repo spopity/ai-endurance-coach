@@ -94,6 +94,16 @@ export function LastWorkoutCard({ refreshKey, onAsk }: { refreshKey: number; onA
                 {data.settling ? "Just synced - the coach reviews it once Intervals.icu has matched it to the plan." : "No review yet."}
               </p>
             )}
+            {!!data.pro?.length && (
+              <div className="mt-2.5 flex flex-wrap gap-1.5">
+                {data.pro.map((n) => (
+                  <a key={n.label} href={`#knowledge/${n.topic}`} title="What this number means"
+                    className="rounded-md bg-white/[0.04] px-2 py-0.5 text-[11px] text-slate-400 ring-1 ring-white/[0.06] transition hover:bg-white/[0.08] hover:text-slate-200">
+                    {n.label} <span className="font-semibold tabular-nums text-slate-200">{n.value}</span>
+                  </a>
+                ))}
+              </div>
+            )}
           </div>
           <div className="flex shrink-0 gap-2">
             <button

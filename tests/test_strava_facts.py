@@ -55,3 +55,34 @@ def test_strava_note_without_review_or_for_a_walk(monkeypatch):
     assert "fallback" in sn.build_note({"external_id": "i1", "type": "Ride", "strava_note_context": None})
     sn = _note_setup(monkeypatch, {"level": "good", "text": "x"})
     assert "fallback" in sn.build_note({"external_id": "i2", "type": "Walk", "strava_note_context": None})
+
+
+def _pro(monkeypatch, numbers):
+    from core import knowledge, strava_notes as sn
+    monkeypatch.setattr(knowledge, "for_activity", lambda eid: [{"label": k, "value": v, "topic": "x"} for k, v in numbers])
+    return sn
+
+
+def test_pro_line_for_a_ride(monkeypatch):
+    sn = _pro(monkeypatch, [("IF", "0.70"), ("VI", "1.03"), ("EF", "1.50"), ("HR drift", "+6.1%"), ("Work", "2,069 kJ"),
+                            ("Hard part after", "1,489 kJ"), ("W' used", "1%"), ("Carbs burned", "139 g/h"),
+                            ("L/R", "50/50"), ("Cadence", "87 rpm"), ("Interval fade", "-0.2%"),
+                            ("Easy / mid / hard", "90/5/5%")])
+    assert sn.pro_line("i1") == ("🔬 HR drift +6.1% · EF 1.50 · hard part after 1,489 kJ, fade -0.2% · "
+                                 "139 g/h carbs burned · 90/5/5 easy/mid/hard")
+
+
+def test_pro_line_for_a_run_and_none(monkeypatch):
+    sn = _pro(monkeypatch, [("HR drift", "-0.8%"), ("GAP", "5:37 /km"), ("Cadence", "169 spm"), ("Step", "1.06 m"),
+                            ("Easy / mid / hard", "99/1/0%")])
+    assert sn.pro_line("i2") == "🔬 HR drift -0.8% · GAP 5:37 /km · 169 spm · 1.06 m step · 99/1/0 easy/mid/hard"
+    sn = _pro(monkeypatch, [])
+    assert sn.pro_line("i3") is None
+
+
+def test_nerd_note_only_with_pro_numbers_and_on_its_own_line():
+    from core import strava_notes as sn
+    assert sn._nerd("🎯 Ride\n⚡ 1h") == ""
+    assert "Nerd note:" in sn._nerd("🔬 HR drift +2%") and "Nerd note:" in sn._nerd("🔬 x", public=True)
+    assert sn._tidy("Nailed it.\n  Nerd note:  2% drift is a\nsolid engine.") == "Nailed it.\nNerd note: 2% drift is a solid engine."
+    assert sn._tidy("Nailed it.") == "Nailed it."

@@ -95,8 +95,10 @@ def check_days(r: _Report, plan: dict, label: str, today: date, done: list[dict]
     from core.schedule import ENDURANCE, HARD, SPORT, TESTS, TITLES, kinds_left, pin_parts
     avail = availability.load()
     test_titles = {TITLES[k] for k in TESTS}
+    # A test readiness held (core/schedule: amber first day) is a decision, not a loss (2026-12-22).
+    held = {w["monday"] for w in plan.get("weeks", []) if (w.get("test") or {}).get("held", "").startswith("readiness")}
     for x in plan["dropped"]:
-        if x["session"] in test_titles:
+        if x["session"] in test_titles and x["week"] not in held:
             r.bug("test dropped", f"{label}: the {x['session']} of the week of {x['week']} was dropped")
     prev_hard_pinned = None    # (date, hard kinds pinned?) of the day before, when it had a hard session
     done = done or []
@@ -116,7 +118,9 @@ def check_days(r: _Report, plan: dict, label: str, today: date, done: list[dict]
             r.bug("two endurance sessions", f"{label}: {ks}", day["date"])
         pin = availability.planned_session(d, avail)
         if pin and day["status"] not in availability.NO_TRAINING:
-            want = list(pin_parts(pin))
+            # A later "no gym today" overrides that part of the pin (2026-12-22: heavy legs skipped).
+            no = availability.without(d, avail)
+            want = [k for k in pin_parts(pin) if SPORT.get(k) not in no]
             if d == today:
                 want = kinds_left(d, want)
             missing = [k for k in want if k not in ks]

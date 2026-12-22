@@ -617,7 +617,8 @@ every sync.
   plan had held back under a running limit). Each week of `build()` carries `test`: `{test,
   planned}` when it is in the days (pinned too), `{test, held: why}` when the calendar put it there
   but a day-level rule kept it out (`_test_hold`: the running limit with its reason, an illness, no
-  session to replace, no room). For the current week the dashboard card (`plan._this_week_tests`),
+  session to replace, no room; lost only because the first day is amber - a test needs fresh legs -
+  it says "readiness is amber", 2026-12-22). For the current week the dashboard card (`plan._this_week_tests`),
   the coach's test calendar line and the Telegram plan show that decision: a held test is shown as
   held with why, and a calendar test the plan doesn't have isn't shown.
 - **Long-ride progression:** 15 min over the longest ride of the last 30 days (30 min while the
@@ -786,6 +787,12 @@ Every 10 minutes the timer looks for activities of **any type** that are at leas
   (`core/llm.write_text`, flat-rate subscription, no tools). If neither answers, the facts are posted
   alone and the note stays pending (`has_comment`: no blank line before the signature): the timer
   adds the comment once a model answers, within the 2 days, without re-posting facts-only notes.
+- **The 🔬 line and the Nerd note** (2026-12-22): the session's pro numbers from code
+  (`pro_line`, from `core/knowledge.for_activity`, §4.25) - rides: HR drift, EF, the kJ before the hard
+  part with its fade, carbs burned per hour, easy/mid/hard split; runs: HR drift, GAP, cadence, step,
+  split. Public-safe: no W/kg (it reveals weight), no FTP tests, no readiness. With a 🔬 line both
+  comment prompts end with one short, funny "Nerd note:" sentence explaining one of those numbers
+  (`NERD`, `_nerd`), put on a line of its own (`_tidy`).
 - **The 🎯 line:** the session type, and the planned type ("Threshold run", "VO2max") when it was
   done from a pushed workout. Rides add Intervals.icu's detected intervals. Runs don't, because
   that detection misses heart-rate reps; they show the time in HR Z3+ ("16m30s Z4 + 6m28s Z3 HR")
@@ -1165,10 +1172,12 @@ planned as a heavy-legs gym day). The self-check looks for these first.
     every 30 min);
   - nothing still current sits in the availability history (checked again after tomorrow's preview);
   - tomorrow = its evening lock, word for word; a notice when mornings changed the evening's session more than twice in 7 days;
-  - every pinned session is on its day with its kinds; and, independent of the plan's reading,
+  - every pinned session is on its day with its kinds (but a part whose sport a later restriction
+    rules out, e.g. "no gym today" over a pinned heavy legs, 2026-12-22); and, independent of the plan's reading,
     the pin's own words against it (the words name a test or a sport the reading lacks = misread);
   - no session on a no-training day, at most one endurance session a day, no hard days back to
-    back unless the athlete pinned one, no test dropped, no empty or broken text (`None`, `{}`);
+    back unless the athlete pinned one, no test dropped (one held by readiness is a decision, not a
+    loss), no empty or broken text (`None`, `{}`);
   - every session of today and tomorrow builds a workout; a workout on Intervals.icu the plan has
     since changed is a notice (the morning message asks to tap Update);
   - /week, the plan summary, today's line, the next session and the last 7 days render, and none
@@ -1184,7 +1193,10 @@ planned as a heavy-legs gym day). The self-check looks for these first.
   only). Log: `logs/selfcheck.log`; last result `state/selfcheck/last.json`.
 - **Recorded days** (`core/replay.py`): a recording keeps every database answer the plan read and
   the state files, at one moment. `with replay(path)` lays that day out again offline: database
-  answers from the recording (writes go nowhere), a temp copy of its state, the clock frozen at
+  answers from the recording (writes go nowhere), a temp copy of its state (every module-level
+  state/ path moved to it, `_redirect_state`; 2026-12-22: comparing against replay's own moved STATE
+  left most modules on the live state/, so the golden days run alone read and saved the live
+  availability.json - the full suite's import order hid it), the clock frozen at
   its moment (time-machine), no network. A recording also reads the branches the code may take
   later (other readiness levels, progression levels). The keys sort lists of strings (a set's
   order changes between processes). A query the recording doesn't have raises `ReplayMiss`.
@@ -1396,6 +1408,27 @@ marathon's time, why a session was "73%", or what it had said a week before.
 - **`pace_sec_per_km`** held Intervals.icu's `pace`, which is m/s (2.754 for the marathon); now true
   seconds per km (`ingest/field_map.py`; old rows converted by migration 025).
 
+### 4.25 Knowledge page (`core/knowledge.py`, `GET /api/knowledge`, `#knowledge`)
+
+The technical ideas the coach trains with, each with the athlete's own number - requested 2026-12-22:
+"amateurs look at FTP, speed and distance; the pros look at different things". 22 topics in six groups
+(fitness & load, power, heart rate & efficiency, durability & fuelling, running, recovery): FTP and W/kg,
+CTL/ATL/TSB, ramp rate, Foster monotony and strain, TSS/NP/IF/VI, sweet spot, CP and W', W' balance (the
+deepest dip as % of W'), power curve, cadence and L/R balance, heart-rate drift (decoupling), efficiency
+factor, interval fade and HR creep, LT1 from DFA alpha 1, intensity distribution (80/20), durability
+(best 20 min after 15 kJ/kg as % of FTP), carbohydrate burn per hour, critical speed and D', running
+economy (m per heartbeat), running cadence/step/GAP, HRV against its baseline, resting HR and breathing rate.
+- Each topic: what it is, what the pros look at, how to read it (static text in `TOPICS`), and the
+  athlete's number from code (`YOURS`): value, context line, status good / ok / watch with a verdict,
+  and a trend. No LLM, no network. Sources: activities and their Intervals.icu payload (zone times,
+  carbs used, W' depletion, rolling eFTP and W'), `activity_analysis` (steady drift, fade), daily
+  metrics, the nightly progress report (late power, run economy, best 20 min, Zone 2 power/HR) and
+  thresholds (LT1, CS). A failing topic is shown without a number, never breaks the page. Cached 5 min.
+- The Last workout card shows the session's own "pro numbers" (`knowledge.for_activity`, in
+  `workout_review.payload()["pro"]`): IF, VI, EF, drift, kJ, the kJ before the hard part, W' used, carbs
+  per hour, L/R, cadence, fade, easy/mid/hard split - runs: drift, GAP, cadence, step. Each links to
+  its topic (`#knowledge/<id>` opens and scrolls to it).
+
 ## 5. Every file in the project
 
 ### Root
@@ -1477,6 +1510,7 @@ marathon's time, why a session was "73%", or what it had said a week before.
 | `briefing.py` | The morning message: computed facts (readiness, HRV, load vs plan, warnings, race countdown) plus "Today": the locked plan as workouts, with the coach's why | The one daily Telegram message |
 | `today.py` | The day's plan, locked the evening before (`decide_evening`) or at the morning check (`state/today/<date>.json`); the morning and `check()` only make it easier: red / availability at once, amber as a Shorten / Keep proposal (§4.5b, §4.5c) | Every channel shows the same session all day, and Intervals.icu has it the evening before |
 | `gear.py` | Gear from Strava: shoes by Strava's total, chain and tyres by distance since their last record (tyres outdoors only), alerts once per level (§4.21) | Shoes and drivetrain replaced on time |
+| `knowledge.py` | The Knowledge page: 22 technical topics (what it is, what the pros look at, how to read it) with the athlete's own number and trend; a session's pro numbers for the Last workout card (§4.25) | Understanding the numbers the pros train by |
 | `indoor.py` | After each sync: a reminder to set the indoor app's FTP when the Intervals.icu FTP changes, and one session recorded twice counted once, with a Telegram to delete the copy (§4.22) | MyWhoosh / TPV targets right, load not counted double |
 | `kom_switch.py` | The KOM agent's start/pause/stop switch: writes `state/kom_switch.json` (`on`, `mode`), reads whether the two KOM units run, waits for the root path unit to follow | `/kom start` / `pause` / `stop` from Telegram |
 | `heal.py` | Self-heal: the Intervals.icu calendar against the pushed workouts, every new activity imported, reviewed, with best efforts, next session and Strava note, stuck database sessions, stopped timers, hangs; fixes what is safe, tells the rest, a fix needed more than twice a week = a bug (§4.23) | Quiet failures are found and mended within 10 minutes |
@@ -1499,7 +1533,7 @@ marathon's time, why a session was "73%", or what it had said a week before.
 | `fitness_tests.py` | CS, ramp, 20-min and durability tests read from the real intervals, kept with inputs and the reason when not usable, told once (§4.24) | Specific test results; CS for the run paces |
 | `chat_log.py` | Every chat turn kept in `chat_log`, and the search behind `search_past_conversations` (§4.24) | The coach remembers past conversations |
 | `workout_review.py` | The "Last workout" note: code checks + the head coach's verdict (good / note / watch) and one or two sentences, stored on the activity | How the last session went, privately |
-| `strava_notes.py` | Builds, merges and posts Strava coach notes for every activity type (facts + the Last workout review reworded for the public), with privacy rules and `#nocoach` | The public coach voice on Strava |
+| `strava_notes.py` | Builds, merges and posts Strava coach notes for every activity type (facts with the 🔬 pro numbers + the Last workout review reworded for the public, ending in a Nerd note), with privacy rules and `#nocoach` | The public coach voice on Strava |
 | `notify.py` | Sends a plain Telegram message from scripts and timers, recorded in the outbox | Alerts from the health check, sync check and name sync |
 | `outbox.py` | Every Telegram message the athlete gets (bot, scripts, KOM service), and what the coach sees with a chat message: the recent notifications and the message replied to | The coach always knows which message the athlete answers |
 | `telegram_format.py` | Markdown → Telegram HTML conversion, splitting long messages | Correct formatting of bot messages |
@@ -1607,7 +1641,8 @@ marathon's time, why a session was "73%", or what it had said a week before.
 | `src/components/Chart.tsx` | A tree-shaken ECharts wrapper | Small bundle for every chart |
 | `src/components/KpiRow.tsx` | Top tiles: fitness, fatigue, form, FTP (with eFTP drift), 7-day HRV, this week's load | At-a-glance status |
 | `src/components/PersonalRecordsCard.tsx` | Peak power and fastest runs over a chosen window; hover = activity and date, click = the activity | Personal records |
-| `src/components/LastWorkoutCard.tsx` | The head coach's review of the latest workout with a good / note / watch badge; Ask coach and Redo buttons | How the last session went |
+| `src/components/LastWorkoutCard.tsx` | The head coach's review of the latest workout with a good / note / watch badge; Ask coach and Redo buttons; the session's pro numbers, each linking to its Knowledge topic | How the last session went |
+| `src/components/KnowledgePage.tsx` | The Knowledge page (`#knowledge[/topic]`): topics by group with your value, verdict and sparkline, "What it means" text, search (§4.25) | Learning what the numbers mean |
 | `src/components/NextSessionCard.tsx` | The shared next-session decision with its reason; "decide again" button | Shows the coach's one decision |
 | `src/components/PmcChart.tsx` | CTL/ATL/TSB chart with a range toggle | Fitness trend |
 | `src/components/WellnessChart.tsx` | HRV, resting HR, sleep and overnight SpO2 chart against the baseline | Recovery trend |

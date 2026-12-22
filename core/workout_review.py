@@ -255,4 +255,15 @@ def payload(w: dict | None = None) -> dict:
                    "at": w["review_at"].isoformat(timespec="minutes")} if w["review"] else None,
         "stale": stale(w),
         "settling": settling(w),
+        "pro": _pro(w["external_id"]),
     }
+
+
+def _pro(external_id: str) -> list[dict]:
+    """The session's numbers beyond time and distance (core/knowledge.for_activity)."""
+    from core import knowledge
+    try:
+        return knowledge.for_activity(external_id)
+    except Exception:
+        logger.warning("Pro numbers for the last workout failed", exc_info=True)
+        return []

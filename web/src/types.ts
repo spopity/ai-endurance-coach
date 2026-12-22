@@ -243,6 +243,35 @@ export interface LastWorkout {
   stale: boolean;
   /** Just imported - Intervals.icu may still be pairing it with the planned workout. */
   settling: boolean;
+  /** The numbers beyond time and distance, each linked to its Knowledge topic. */
+  pro?: ProNumber[];
+}
+
+export interface ProNumber { label: string; value: string; topic: string }
+
+/** Knowledge page (GET /api/knowledge, core/knowledge.py): what each technical number is, what
+ * the pros look at in it, how to read it - and the athlete's own value and trend. */
+export type KnowledgeStatus = "good" | "ok" | "watch";
+export interface KnowledgeTopic {
+  id: string;
+  group: string;
+  title: string;
+  what: string;
+  pros: string;
+  read: string;
+  yours: {
+    value: string;
+    sub?: string | null;
+    status?: KnowledgeStatus | null;
+    verdict?: string | null;
+    trend?: [string, number][];
+    trend_label?: string;
+  } | null;
+}
+export interface Knowledge {
+  generated: string;
+  groups: { id: string; title: string }[];
+  topics: KnowledgeTopic[];
 }
 
 /** System page (GET /api/usage): external calls logged in api_calls. */

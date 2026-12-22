@@ -50,7 +50,7 @@ COMMENT_PROMPT = """You are a sharp, funny endurance coach writing 2-3 short sen
 Strava, for the athlete and their followers. Do two things:
 1. Say how it was executed against what was planned for this session (below): nailed it, did more, cut it short,
    swapped it for something else, or a bonus session nobody asked for. Be honest - a session cut short is not "crushed".
-2. Say what the session did for the body and how it fits the training, specific to this session.
+2. Say what the session did for the body and how it fits the training, specific to this session.{nerd}
 Make it genuinely funny: dry wit, a light pun or a playful comparison is welcome; tease the session or the effort,
 never the athlete. No hype, no clichés like "beast mode". Do NOT say what
 comes next or suggest a next session. Never mention session counts.
@@ -173,6 +173,8 @@ def build_facts(a: dict) -> tuple[str, str]:
     if a["temp_c"]:
         stats.append(f"{float(a['temp_c']):.0f} °C")
     lines.append("⚡ " + " · ".join(stats))
+    if pro := pro_line(a["external_id"]):
+        lines.append(pro)
 
     ctl = query("SELECT day, ctl FROM daily_metrics WHERE day IN (%s, %s) AND ctl IS NOT NULL;",
                 (day - timedelta(days=1), day))
@@ -284,6 +286,44 @@ def planned_for(a: dict, hint: bool = True) -> str | None:
     return session_line(rows[0]["next_session"]) if rows else None
 
 
+# The numbers coaches look at beyond time, distance and speed (core/knowledge.py, the dashboard's
+# Knowledge page), public-safe: nothing that reveals weight, FTP tests or readiness (2026-12-22).
+PRO_LABELS = {"HR drift": "HR drift", "EF": "EF", "Carbs burned": "carbs burned", "GAP": "GAP",
+              "Cadence": "", "Step": "step", "Easy / mid / hard": "easy/mid/hard"}
+
+
+def pro_line(external_id: str) -> str | None:
+    """'🔬 HR drift +6.1% · EF 1.50 · hard part after 1,489 kJ, fade -0.2% · 139 g/h carbs burned · 90/5/5
+    easy/mid/hard' - None when the activity has none of them."""
+    from core import knowledge
+    try:
+        n = {x["label"]: x["value"] for x in knowledge.for_activity(external_id)}
+    except Exception as e:
+        logger.warning(f"Pro numbers for the Strava note failed: {e}")
+        return None
+    parts = [f"HR drift {n['HR drift']}" if "HR drift" in n else None, f"EF {n['EF']}" if "EF" in n else None]
+    if "Hard part after" in n:
+        parts.append(f"hard part after {n['Hard part after']}"
+                     + (f", fade {n['Interval fade']}" if "Interval fade" in n else ""))
+    elif "Interval fade" in n:
+        parts.append(f"interval fade {n['Interval fade']}")
+    parts += [f"GAP {n['GAP']}" if "GAP" in n else None,
+              n["Cadence"] if "Cadence" in n and "GAP" in n else None,   # runs: spm; rides: rpm isn't news
+              f"{n['Step']} step" if "Step" in n else None,
+              f"{n['Carbs burned']} carbs burned" if "Carbs burned" in n else None,
+              f"{n['Easy / mid / hard'].rstrip('%')} easy/mid/hard" if "Easy / mid / hard" in n else None]
+    parts = [p for p in parts if p]
+    return "🔬 " + " · ".join(parts) if parts else None
+
+
+NERD = """
+3. If the facts block has a 🔬 line, end with ONE more short sentence (max 25 words, on top of the limit above)
+   starting "Nerd note:" that explains, with a wink, what one of the 🔬 numbers says about this session - e.g. what
+   the HR drift, the kJ before the hard part, the carbs burned or the easy/mid/hard split mean. Here you may use the
+   number you explain. Get the physiology right: HR drift under 5% = aerobically solid, over 8% = fading; fade near 0
+   = well paced; carbs burned per hour is what the ride used, not what was eaten."""
+
+
 PUBLIC_PROMPT = """Below is a coach's private note to an athlete about their last workout. Reword it for the public
 Strava description of that workout, seen by the athlete's followers. Keep its meaning and verdict (nailed it, did
 more, cut it short...) and what it says about the training, written to the athlete - 2-3 short sentences, at most
@@ -295,7 +335,7 @@ Remove or turn into neutral wording ("it felt controlled", "a tough day") everyt
 felt as a number, how the legs felt, HRV, sleep, resting heart rate, readiness, fatigue or recovery scores, illness,
 injuries, pain, body weight, FTP tests or FTP values. HR drift, power, pace and the session's purpose are fine.
 Don't add new claims, don't say what comes next, and don't repeat numbers already in the facts block.
-Plain text only - no markdown, no hashtags, no emojis, no greeting, no sign-off.{athlete_notes}
+Plain text only - no markdown, no hashtags, no emojis, no greeting, no sign-off.{nerd}{athlete_notes}
 
 Facts block (shown above your text):
 {facts}
@@ -306,13 +346,28 @@ The coach's private note:
 Answer with the public text only."""
 
 
+def _nerd(facts: str, public: bool = False) -> str:
+    """The "Nerd note" instruction, when the facts have pro numbers to explain."""
+    if "🔬" not in facts:
+        return ""
+    if public:   # this prompt has no numbered list: the same rule as a paragraph
+        return "\n" + NERD.replace("\n3. If", "\nIf").replace("\n   ", "\n")
+    return NERD
+
+
+def _tidy(content: str) -> str | None:
+    """One paragraph; the Nerd note on a line of its own."""
+    text = " ".join(content.split())
+    return re.sub(r"\s*Nerd note:\s*", "\nNerd note: ", text, count=1) or None
+
+
 def public_comment(review: str, facts: str, notes: str | None = None) -> str | None:
     """The coach's private review (core/workout_review.py), reworded for the public Strava description."""
     try:
         extra = ATHLETE_NOTES.format(notes=notes.strip()) if notes and notes.strip() else ""
         content = write_text("strava_note_writer", PUBLIC_PROMPT.format(
-            review=review, facts=facts, athlete_notes=extra), 0.6, WRITER_SYSTEM)
-        return " ".join(content.split()) or None
+            review=review, facts=facts, athlete_notes=extra, nerd=_nerd(facts, public=True)), 0.6, WRITER_SYSTEM)
+        return _tidy(content)
     except Exception as e:
         logger.warning(f"Public rewording of the review failed: {e}")
         return None
@@ -323,9 +378,9 @@ def write_comment(facts: str, context: str, notes: str | None = None, planned: s
         extra = ATHLETE_NOTES.format(notes=notes.strip()) if notes and notes.strip() else ""
         content = write_text("strava_note_writer", COMMENT_PROMPT.format(
             facts=facts, context=context, athlete_notes=extra, private=PRIVATE.format(readiness=_readiness()),
-            planned=planned or "nothing specific was planned - treat it as a bonus session and judge it on its own"),
-            0.6, WRITER_SYSTEM)
-        return " ".join(content.split()) or None
+            planned=planned or "nothing specific was planned - treat it as a bonus session and judge it on its own",
+            nerd=_nerd(facts)), 0.6, WRITER_SYSTEM)
+        return _tidy(content)
     except Exception as e:
         logger.warning(f"Comment failed (Gemini and Claude), posting facts only - retried later: {e}")
         return None

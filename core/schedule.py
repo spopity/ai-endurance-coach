@@ -1208,10 +1208,17 @@ def build(today: date | None = None, readiness: dict | None = None, use_lock: bo
             info["_durability_test"] = True
         # A test needs fresh legs: not on an amber/red first day (later days of the week are fine).
         no_test = frozenset({first["date"]}) if first and level != "green" else frozenset()
+        trial = [dict(d, sessions=list(d["sessions"])) for d in seg] if no_test and info.get("_test") else None
         lost = _layout(seg, todo, hard_before, no_hard, no_test, late)
         dropped += [(monday, k) for k in lost]
         if info.get("_test") and info["_test"][0] in lost:
-            info["_test_held"] = (info.pop("_test")[0], "no room left this week")
+            test = info.pop("_test")[0]
+            # Lost only to the amber first day (2026-12-22: the long ride done, amber after it, the
+            # 45-min days too short for it): readiness held it, there was room.
+            fresh = trial is not None and test not in _layout(trial, list(todo), hard_before, no_hard,
+                                                              frozenset(), late)
+            info["_test_held"] = (test, f"readiness is {level} - a test needs fresh legs" if fresh
+                                  else "no room left this week")
         hard_before |= {d["date"] for d in seg if any(s in HARD for s in d["sessions"])}
         info["monday"] = monday
         weeks.append(info)

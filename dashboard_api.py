@@ -252,6 +252,14 @@ def personal_records(range: str = "12m"):
         raise HTTPException(status_code=400, detail=str(e))
 
 
+@router.get("/knowledge")
+def get_knowledge():
+    """The Knowledge page: the technical ideas the coach trains with, each with the athlete's own
+    number and trend (core/knowledge.py)."""
+    from core import knowledge
+    return _cached("knowledge", 300, knowledge.page)
+
+
 @router.get("/last-workout")
 def last_workout():
     return workout_review.payload()

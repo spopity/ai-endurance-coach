@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Bike, LayoutDashboard, MessageCircle, PanelRightClose, PanelRightOpen, Radio, RefreshCw, Zap } from "lucide-react";
+import { Bike, BookOpen, LayoutDashboard, MessageCircle, PanelRightClose, PanelRightOpen, Radio, RefreshCw, Zap } from "lucide-react";
 import { api } from "./api";
 import type { Overview } from "./types";
 import { timeAgo, weekday } from "./lib/format";
@@ -21,14 +21,16 @@ import { WorkoutCard } from "./components/WorkoutCard";
 import { ChatPanel } from "./components/ChatPanel";
 import { SystemPage } from "./components/SystemPage";
 import { GearPage } from "./components/GearPage";
+import { KnowledgePage } from "./components/KnowledgePage";
 import { Skeleton } from "./components/Card";
 
 type MobileTab = "dashboard" | "chat";
-type Page = "dashboard" | "system" | "gear";
+type Page = "dashboard" | "system" | "gear" | "knowledge";
 
-// The page lives in the URL hash (#system, #gear) so it survives reloads and can be bookmarked.
+// The page lives in the URL hash (#system, #gear, #knowledge[/topic]) so it survives reloads and can be bookmarked.
 const pageFromHash = (): Page =>
-  window.location.hash === "#system" ? "system" : window.location.hash === "#gear" ? "gear" : "dashboard";
+  window.location.hash === "#system" ? "system" : window.location.hash === "#gear" ? "gear"
+    : window.location.hash.startsWith("#knowledge") ? "knowledge" : "dashboard";
 
 export default function App() {
   const isMobile = useIsMobile();
@@ -113,6 +115,17 @@ export default function App() {
           <div className="flex items-center gap-2 lg:gap-3">
             <span className="hidden text-xs text-slate-500 lg:inline">Last sync {timeAgo(overview?.last_sync ?? null)}</span>
             {!isMobile && (
+              <button onClick={() => setPage(page === "knowledge" ? "dashboard" : "knowledge")}
+                title={page === "knowledge" ? "Back to the dashboard" : "Knowledge: what the numbers mean, and yours"}
+                className={`flex items-center gap-2 rounded-xl px-3 py-1.5 text-xs font-medium ring-1 transition ${
+                  page === "knowledge"
+                    ? "bg-emerald-500/15 text-emerald-200 ring-emerald-400/30 hover:bg-emerald-500/25"
+                    : "bg-white/[0.06] text-slate-200 ring-white/10 hover:bg-white/10"}`}>
+                {page === "knowledge" ? <LayoutDashboard size={15} /> : <BookOpen size={15} />}
+                {page === "knowledge" ? "Dashboard" : "Knowledge"}
+              </button>
+            )}
+            {!isMobile && (
               <button onClick={() => setPage(page === "gear" ? "dashboard" : "gear")}
                 title={page === "gear" ? "Back to the dashboard" : "Gear: shoes, chains, tyres"}
                 className={`flex items-center gap-2 rounded-xl px-3 py-1.5 text-xs font-medium ring-1 transition ${
@@ -154,7 +167,7 @@ export default function App() {
               Could not load the dashboard: {error}
             </div>
           )}
-          {page === "gear" ? <GearPage refreshKey={refreshKey} /> : page === "system" ? <SystemPage refreshKey={refreshKey} compact={isMobile} /> : (
+          {page === "knowledge" ? <KnowledgePage refreshKey={refreshKey} /> : page === "gear" ? <GearPage refreshKey={refreshKey} /> : page === "system" ? <SystemPage refreshKey={refreshKey} compact={isMobile} /> : (
           <div className="mx-auto max-w-[1600px] space-y-3 lg:space-y-4">
             {overview ? <KpiRow data={overview} /> : <Skeleton className="h-[116px]" />}
 
@@ -216,9 +229,10 @@ export default function App() {
 
       {isMobile && (
         <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-white/[0.08] bg-ink-900/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl">
-          <div className="grid h-16 grid-cols-4">
+          <div className="grid h-16 grid-cols-5">
             {([
               { id: "dashboard", label: "Dashboard", icon: <LayoutDashboard size={20} /> },
+              { id: "knowledge", label: "Learn", icon: <BookOpen size={20} /> },
               { id: "gear", label: "Gear", icon: <Bike size={20} /> },
               { id: "system", label: "System", icon: <Radio size={20} /> },
               { id: "chat", label: "Coach", icon: <MessageCircle size={20} /> },

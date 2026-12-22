@@ -279,15 +279,19 @@ class _FakeConn:
 
 def _redirect_state(new_state: str) -> list:
     """Points every module-level path under state/ to `new_state`. Returns what to put back."""
+    # STATE read once: core.replay's own STATE is among the paths moved, and comparing against the
+    # moved one left every module listed after it on the live state/ (2026-12-22: alone, the golden
+    # days read - and saved - the live availability.json; in the full suite the import order hid it).
+    state = STATE
     undo = []
     for mod in list(sys.modules.values()):
         name = getattr(mod, "__name__", "") or ""
         if not name.split(".")[0] in ("core", "agents", "ingest", "telegram_bot", "dashboard_api", "app"):
             continue
         for attr, val in list(vars(mod).items()):
-            if isinstance(val, str) and (val == STATE or val.startswith(STATE + os.sep)) and attr.isupper():
+            if isinstance(val, str) and (val == state or val.startswith(state + os.sep)) and attr.isupper():
                 undo.append((mod, attr, val))
-                setattr(mod, attr, new_state + val[len(STATE):])
+                setattr(mod, attr, new_state + val[len(state):])
     return undo
 
 

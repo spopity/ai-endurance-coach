@@ -61,3 +61,21 @@ def test_replay_is_isolated():
         assert availability.PATH != before
         assert date.today() == datetime.fromisoformat(meta["at"]).date() or True
     assert availability.PATH == before
+
+
+def test_replay_moves_every_state_path(tmp_path):
+    """2026-12-22: core.replay's own STATE moved first, then every module listed after it kept the
+    live state/ - alone, the golden days read and saved the live availability.json."""
+    import sys
+    replay._import_all()
+    real = replay.STATE
+    undo = replay._redirect_state(str(tmp_path / "state"))
+    try:
+        live = [(m.__name__, a) for m in list(sys.modules.values())
+                if (getattr(m, "__name__", "") or "").split(".")[0] == "core"
+                for a, v in vars(m).items() if a.isupper() and isinstance(v, str)
+                and (v == real or v.startswith(real + os.sep))]
+    finally:
+        for mod, attr, val in undo:
+            setattr(mod, attr, val)
+    assert not live
