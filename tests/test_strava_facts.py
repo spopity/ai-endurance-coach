@@ -80,9 +80,9 @@ def test_pro_line_for_a_run_and_none(monkeypatch):
     assert sn.pro_line("i3") is None
 
 
-def test_nerd_note_only_with_pro_numbers_and_on_its_own_line():
+def test_behind_the_numbers_only_with_pro_numbers_and_on_its_own_line():
     from core import strava_notes as sn
     assert sn._nerd("🎯 Ride\n⚡ 1h") == ""
-    assert "Nerd note:" in sn._nerd("🔬 HR drift +2%") and "Nerd note:" in sn._nerd("🔬 x", public=True)
-    assert sn._tidy("Nailed it.\n  Nerd note:  2% drift is a\nsolid engine.") == "Nailed it.\nNerd note: 2% drift is a solid engine."
+    assert "Behind the numbers:" in sn._nerd("🔬 HR drift +2%") and "Behind the numbers:" in sn._nerd("🔬 x", public=True)
+    assert sn._tidy("Nailed it.\n  Behind the numbers:  2% drift is a\nsolid engine.") == "Nailed it.\nBehind the numbers: 2% drift is a solid engine."
     assert sn._tidy("Nailed it.") == "Nailed it."

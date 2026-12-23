@@ -316,9 +316,11 @@ def pro_line(external_id: str) -> str | None:
     return "🔬 " + " · ".join(parts) if parts else None
 
 
+NERD_LABEL = "Behind the numbers:"
+
 NERD = """
 3. If the facts block has a 🔬 line, end with ONE more short sentence (max 25 words, on top of the limit above)
-   starting "Nerd note:" that explains, with a wink, what one of the 🔬 numbers says about this session - e.g. what
+   starting "Behind the numbers:" that explains, with a wink, what one of the 🔬 numbers says about this session - e.g. what
    the HR drift, the kJ before the hard part, the carbs burned or the easy/mid/hard split mean. Here you may use the
    number you explain. Get the physiology right: HR drift under 5% = aerobically solid, over 8% = fading; fade near 0
    = well paced; carbs burned per hour is what the ride used, not what was eaten."""
@@ -347,7 +349,7 @@ Answer with the public text only."""
 
 
 def _nerd(facts: str, public: bool = False) -> str:
-    """The "Nerd note" instruction, when the facts have pro numbers to explain."""
+    """The "Behind the numbers" instruction, when the facts have pro numbers to explain."""
     if "🔬" not in facts:
         return ""
     if public:   # this prompt has no numbered list: the same rule as a paragraph
@@ -356,9 +358,9 @@ def _nerd(facts: str, public: bool = False) -> str:
 
 
 def _tidy(content: str) -> str | None:
-    """One paragraph; the Nerd note on a line of its own."""
+    """One paragraph; the "Behind the numbers" sentence on a line of its own."""
     text = " ".join(content.split())
-    return re.sub(r"\s*Nerd note:\s*", "\nNerd note: ", text, count=1) or None
+    return re.sub(rf"\s*{re.escape(NERD_LABEL)}\s*", f"\n{NERD_LABEL} ", text, count=1) or None
 
 
 def public_comment(review: str, facts: str, notes: str | None = None) -> str | None:

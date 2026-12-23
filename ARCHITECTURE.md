@@ -787,11 +787,11 @@ Every 10 minutes the timer looks for activities of **any type** that are at leas
   (`core/llm.write_text`, flat-rate subscription, no tools). If neither answers, the facts are posted
   alone and the note stays pending (`has_comment`: no blank line before the signature): the timer
   adds the comment once a model answers, within the 2 days, without re-posting facts-only notes.
-- **The 🔬 line and the Nerd note** (2026-12-22): the session's pro numbers from code
+- **The 🔬 line and "Behind the numbers"** (2026-12-22; called "Nerd note" until 12-23): the session's pro numbers from code
   (`pro_line`, from `core/knowledge.for_activity`, §4.25) - rides: HR drift, EF, the kJ before the hard
   part with its fade, carbs burned per hour, easy/mid/hard split; runs: HR drift, GAP, cadence, step,
   split. Public-safe: no W/kg (it reveals weight), no FTP tests, no readiness. With a 🔬 line both
-  comment prompts end with one short, funny "Nerd note:" sentence explaining one of those numbers
+  comment prompts end with one short, funny "Behind the numbers:" sentence (`NERD_LABEL`) explaining one of those numbers
   (`NERD`, `_nerd`), put on a line of its own (`_tidy`).
 - **The 🎯 line:** the session type, and the planned type ("Threshold run", "VO2max") when it was
   done from a pushed workout. Rides add Intervals.icu's detected intervals. Runs don't, because
@@ -1533,7 +1533,7 @@ economy (m per heartbeat), running cadence/step/GAP, HRV against its baseline, r
 | `fitness_tests.py` | CS, ramp, 20-min and durability tests read from the real intervals, kept with inputs and the reason when not usable, told once (§4.24) | Specific test results; CS for the run paces |
 | `chat_log.py` | Every chat turn kept in `chat_log`, and the search behind `search_past_conversations` (§4.24) | The coach remembers past conversations |
 | `workout_review.py` | The "Last workout" note: code checks + the head coach's verdict (good / note / watch) and one or two sentences, stored on the activity | How the last session went, privately |
-| `strava_notes.py` | Builds, merges and posts Strava coach notes for every activity type (facts with the 🔬 pro numbers + the Last workout review reworded for the public, ending in a Nerd note), with privacy rules and `#nocoach` | The public coach voice on Strava |
+| `strava_notes.py` | Builds, merges and posts Strava coach notes for every activity type (facts with the 🔬 pro numbers + the Last workout review reworded for the public, ending in a "Behind the numbers" sentence), with privacy rules and `#nocoach` | The public coach voice on Strava |
 | `notify.py` | Sends a plain Telegram message from scripts and timers, recorded in the outbox | Alerts from the health check, sync check and name sync |
 | `outbox.py` | Every Telegram message the athlete gets (bot, scripts, KOM service), and what the coach sees with a chat message: the recent notifications and the message replied to | The coach always knows which message the athlete answers |
 | `telegram_format.py` | Markdown → Telegram HTML conversion, splitting long messages | Correct formatting of bot messages |
