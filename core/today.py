@@ -81,7 +81,9 @@ def _save(plan: dict):
     with open(tmp, "w") as f:
         json.dump(plan, f, indent=1)
     os.replace(tmp, path)
-    cutoff = date.today() - timedelta(days=KEEP_DAYS)
+    # Counted back from the older of today and the day saved, so the file just written stays (2026-12-24:
+    # the tests' fixed day, 2026-11-23, became 31 days old and every lock they saved was deleted at once).
+    cutoff = min(date.today(), date.fromisoformat(plan["date"])) - timedelta(days=KEEP_DAYS)
     for name in os.listdir(STATE_DIR):
         try:
             if date.fromisoformat(name[:10]) < cutoff:

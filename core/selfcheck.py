@@ -262,8 +262,16 @@ def check_workouts(r: _Report, plan: dict, today: date):
             if s["sport"] != "gym" and not s["pinned"] and not w.get("moving_time_sec"):
                 r.bug("workout without duration", f"{s['title']}: {s['detail'][:80]!r}", day["date"])
             built[s["kind"]] = w
+            for p in workouts.main_set_problems(w):
+                r.bug("workout = plan", f"{s['title']}: {p}", day["date"])
         stored = workouts._load(d)["workouts"]
         done_sports = {SPORT[x["kind"]] for x in _done(d, d)} if d <= today else set()
+        # What went to Intervals.icu (or waits to), done or not: 2026-12-24 "Sweet spot 2x12" went out
+        # as 1x12 and was ridden from the watch.
+        for k, prev in stored.items():
+            if prev.get("status") in ("pushed", "queued"):
+                for p in workouts.main_set_problems(prev):
+                    r.bug("workout = plan", f"{prev.get('title')} on Intervals.icu: {p}", day["date"])
         for k, prev in stored.items():
             if prev.get("status") != "pushed":
                 continue

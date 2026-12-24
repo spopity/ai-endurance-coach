@@ -749,8 +749,20 @@ text, and goes onto the Intervals.icu calendar **only when the athlete taps Push
 - **Readiness and time:** readiness comes with the session from the plan (`adjust`, day 1
   only): the plan's text already has one rep fewer or ~20% fewer minutes, so the workout is
   built as written (minutes from the text, the name too) plus the warm-up test - pinned
-  sessions included, whose trimmed text goes to the converter. A "max N min" day shortens the
-  warm-up and cool-down first, then drops reps.
+  sessions included, whose trimmed text goes to the converter. A "max N min" day takes the reps
+  last, and not below the type's floor while anything else can go (`_interval_session`): the long
+  warm-up and cool-down first, the extra block, then the separate cool-down (the easy part after the
+  last rep becomes it), then the easy parts between reps (to 3/5, at least 2 min; never a hill's jog
+  down); only a limit the floor can't fit drops reps below it, and then the full easy parts and
+  cool-down come back if they fit.
+- **Built = name = plan** (2026-12-24: amber had made "3x12" the floor "2x12", and a 45 min day sent
+  1x12 to Intervals.icu still named "2x12" - 10 + 2x(12+5) = 44 min fitted without the extra cool-down;
+  the athlete rode it from the watch). A rep the limit drops is in the name and in a note
+  ("only 45 min today: 1 rep fewer (2x12 -> 1x12)", `_reps_as_built`). `main_set_problems(w)` checks a
+  built or pushed workout: every "N x M" of its name and plan text must be N reps of M in its steps,
+  unless its notes say why ("2x12 -> 3x12"); `build_workout` logs a mismatch, the self-check reports
+  it (`workout = plan`: built today and tomorrow, and every pushed or queued workout of those days,
+  done or not), self-heal sends it again (§4.23).
 - **Push timing:** a workout reaches Intervals.icu only after the morning check of its day.
   Push for a later day (or for today before the check) **queues** it; the briefing job runs
   `morning_sync()` after the re-decided next session and sends the queued workouts, built with
@@ -1204,7 +1216,9 @@ planned as a heavy-legs gym day). The self-check looks for these first.
     the last 20 kept); `scripts/self_check.py --record NAME --note "..."` records one on demand.
   - `tests/test_golden_days.py` replays each recording with today's code: it must pass the
     self-check and its own `expect` in meta.json (`{"<date>": {"has": [...], "not": [...],
-    "exactly": [...]}}`). `auto-` recordings are expected to fail until fixed; renamed without
+    "exactly": [...]}}`). A day recorded with something already wrong in its files (what went to
+    Intervals.icu) names the self-check problems it must find, and only those: `"expect_problems":
+    ["workout = plan"]` (`selfcheck-pushed-reps-lost`, 2026-12-24). `auto-` recordings are expected to fail until fixed; renamed without
     `auto-`, they become regression tests.
   - Recordings hold the athlete's own data: they live in `state/golden/` (private, in the nightly
     backup, never in git or the public copy). On a fresh clone the test skips.
@@ -1322,7 +1336,10 @@ the last result `state/heal/state.json`, every fix in `state/heal/repairs.jsonl`
   availability change on 12-18 stayed on Intervals.icu; `workouts.remove_dropped` now removes it when
   the plan changes - with the bot's "plan changed" message and in the morning sync - and this is the net);
   today's queued workout 15 min after the morning check, or tomorrow's 15 min after the 21:05 evening
-  lock, still not there → pushed again; ours there but no longer in the plan → told, never deleted.
+  lock, still not there → pushed again; ours there but no longer in the plan → told, never deleted;
+  ours there (today, tomorrow; not done, not paired) whose steps don't match its name or the plan
+  (`workouts.main_set_problems`, on the event as it is there) → built again from the plan and sent,
+  told "sync the watch" (`calendar.steps`, 2026-12-24).
 - **What automation may delete** (`workouts.delete_planned_event`, the only calendar delete in the
   code - a test keeps it so): a planned workout the coach pushed itself (category WORKOUT,
   `external_id` `aicoach-...`) that no activity is paired with - Intervals.icu's pairing (only the

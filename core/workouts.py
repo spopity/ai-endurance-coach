@@ -151,31 +151,55 @@ def _total(blocks: list) -> int:
 
 def _interval_session(wu: int, main: list, reps: int, cd: int, wu_target: str, cd_target: str,
                       extra: list | None = None, min_reps: int = 2, amber: bool = False,
-                      max_min: int | None = None) -> list:
-    """Warm-up, `reps` x main, optional extra block, cool-down; trimmed for amber / max minutes."""
+                      max_min: int | None = None, shorten_rec: bool = True) -> list:
+    """Warm-up, `reps` x main, optional extra block, cool-down; trimmed for amber / max minutes.
+
+    A time limit takes the reps last, and not below the type's floor (`min_reps`) while anything
+    else can go: first the long warm-up and cool-down, the extra block, then the separate cool-down
+    (the easy part after the last rep becomes it), then the easy parts between reps (to 3/5 of
+    their length, at least 2 min; not a hill's jog down: `shorten_rec`). Only a limit that the
+    floor can't fit even then drops reps below it. 2026-12-24: amber had already made "3x12" the floor "2x12", and a 45 min day dropped it to
+    1x12 although 10 + 2x(12+5) = 44 min fits without the extra 5 min cool-down."""
     if amber:
         reps = max(min_reps, reps - 1)
+    rec = main[-1] if len(main) > 1 else None   # (seconds, target, cue) of the easy part between reps
 
-    def blocks(wu_s, reps_n, cd_s):
-        b = [("Warmup", 1, [(wu_s, wu_target, "")]), ("Main set", reps_n, main)]
+    def blocks(wu_s, reps_n, cd_s, rec_s=None, fold=False):
+        steps = main if not rec or rec_s is None else main[:-1] + [(rec_s, rec[1], rec[2])]
+        b = [("Warmup", 1, [(wu_s, wu_target, "")]), ("Main set", reps_n, steps)]
         if extra:
             b.append(extra)
-        b.append(("Cooldown", 1, [(cd_s, cd_target, "")]))
+        if not fold:
+            b.append(("Cooldown", 1, [(cd_s, cd_target, "")]))
         return b
 
     b = blocks(wu, reps, cd)
     if max_min:
         limit = max_min * 60
-        wu_s, cd_s = wu, cd
+        wu_s, cd_s, rec_s, fold, start_reps = wu, cd, (rec[0] if rec else None), False, reps
         while _total(b) > limit and (wu_s > 600 or cd_s > 300):
             wu_s, cd_s = max(600, wu_s - 300), max(300, cd_s - 300)
-            b = blocks(wu_s, reps, cd_s)
+            b = blocks(wu_s, reps, cd_s, rec_s)
         if extra and _total(b) > limit:
             extra = None
-            b = blocks(wu_s, reps, cd_s)
-        while _total(b) > limit and reps > 1:
+            b = blocks(wu_s, reps, cd_s, rec_s)
+        if rec and rec[0] >= 180 and not extra and _total(b) > limit:
+            fold = True   # the easy part after the last rep is the cool-down
+            b = blocks(wu_s, reps, cd_s, rec_s, fold)
+        floor_rec = max(120, rec[0] * 3 // 5 // 60 * 60) if rec else None
+        while rec and shorten_rec and _total(b) > limit and rec_s > floor_rec:
+            rec_s = max(floor_rec, rec_s - 60)
+            b = blocks(wu_s, reps, cd_s, rec_s, fold)
+        while _total(b) > limit and reps > min_reps:
             reps -= 1
-            b = blocks(wu_s, reps, cd_s)
+            b = blocks(wu_s, reps, cd_s, rec_s, fold)
+        while _total(b) > limit and reps > 1:   # even the floor doesn't fit: build_workout says so
+            reps -= 1
+            b = blocks(wu_s, reps, cd_s, rec_s, fold)
+        if rec and reps < start_reps:   # a rep went: full easy parts and the cool-down back, if they fit
+            for full in (blocks(wu_s, reps, cd_s), blocks(wu_s, reps, cd_s, None, fold)):
+                if _total(full) <= limit:
+                    return full
     return b
 
 
@@ -357,7 +381,7 @@ def _run_blocks(s: dict, wk: str, deload: bool, amber: bool, max_min: int | None
         title, reps, on, off = q if q else ("Threshold", 3, 480, 120)
         if title == "Hills":
             b = _interval_session(600, [(on, "Z5 HR", "Hard uphill"), (max(90, on * 3 // 2), "Z1 HR", "Jog down")],
-                                  reps, 480, min_reps=max(1, reps - 3), **args)
+                                  reps, 480, min_reps=max(1, reps - 3), shorten_rec=False, **args)
             name = f"Hill repeats {reps}x{_reps_unit(on)}"
         elif title == "Tempo":
             b = _interval_session(600, [(on, "Z3 HR", "Tempo"), (off, "Z1 HR", "Jog")], reps, 480, min_reps=1, **args)
@@ -576,6 +600,9 @@ def build_workout(s: dict, day: dict, week: dict, readiness: str | None = None) 
     else:
         build = _ride_blocks if sport == "ride" else _run_blocks
         name, blocks = build(s, wk, deload, False, max_min)
+        name, note = _reps_as_built(name, blocks, s["detail"], max_min)
+        if note:
+            notes.append(note)
         text, minutes, structured = _render(blocks), round(_total(blocks) / 60), True
     if amber:
         notes.append(WARMUP_TEST)
@@ -585,12 +612,65 @@ def build_workout(s: dict, day: dict, week: dict, readiness: str | None = None) 
     notes.append(fuel(sport, minutes, bool(s["hard"]) or hard_long, _weight())["text"])
     header = "\n".join(notes)
     description = (header + "\n\n" if header else "") + text
-    return {
+    w = {
         "kind": k, "sport": sport, "title": s["title"],
         "name": f"{name} (AI coach)" if structured or not s["pinned"] else name,
         "type": EVENT_TYPE[sport], "description": description, "plan_detail": s["detail"], "pinned": s["pinned"],
         "moving_time_sec": minutes * 60 if minutes else None, "structured": structured,
     }
+    if problems := main_set_problems(w):   # the self-check reports it; logged here when it's built
+        logger.error(f"{day.get('date')} {k}: workout steps don't match: {'; '.join(problems)}")
+    return w
+
+
+# --- the main set as built = the name = the plan (2026-12-24: "2x12" went out as 1x12) ---
+
+def _main_reps(text: str | None) -> tuple[int, int] | None:
+    """(reps, seconds on) of the biggest "N x M min/s" in a text, as core/schedule.amber_text picks it."""
+    from core.schedule import REPS_RE as PLAN_REPS
+    hits = [(int(m.group(1)), int(m.group(2)) * (60 if m.group(3) == "min" else 1))
+            for m in PLAN_REPS.finditer(text or "")]
+    return max(hits, key=lambda h: h[0] * h[1]) if hits else None
+
+
+def _reps_as_built(name: str, blocks: list, detail: str, max_min: int | None) -> tuple[str, str | None]:
+    """The name with the main set's reps as built, and the note that says why they're fewer than planned."""
+    planned = _main_reps(detail)
+    got = next((r for h, r, steps in blocks if h == "Main set" and planned and any(st[0] == planned[1] for st in steps)),
+               None)
+    if not planned or got is None or got == planned[0]:
+        return name, None
+    n, on = planned
+    unit = f"{on // 60}" if on % 60 == 0 and on >= 120 else f"{on} s"
+    fewer = n - got
+    note = (f"only {max_min} min today: {fewer} rep{'s' if fewer > 1 else ''} fewer ({n}x{unit} -> {got}x{unit}) - "
+            "more time? ride the planned reps")
+    return re.sub(rf"\b{n}x", f"{got}x", name, count=1), note
+
+
+def main_set_problems(w: dict) -> list[str]:
+    """What doesn't match between a built or pushed workout's steps, its name and its plan text: every
+    "N x M" there must be N reps of M in the steps, unless the workout's notes say why it changed
+    ("3x12 -> 2x12"). Pinned and gym sessions are checked elsewhere (check_pinned) or not structured."""
+    if w.get("pinned") or not w.get("structured") or w.get("sport") == "gym":
+        return []
+    description = w.get("description") or ""
+    header = description.split("\n\n", 1)[0] if "\n\n" in description else ""
+    _, blocks, _ = parse_check(_steps(description))
+    out = []
+    for label, text in (("name", w.get("name")), ("plan", w.get("plan_detail"))):
+        want = _main_reps(text)
+        if not want:
+            continue
+        n, on = want
+        if any(r == n and on in st for r, st in blocks) or (n == 1 and any(on in st for _, st in blocks)):
+            continue
+        if label == "plan" and re.search(rf"\b{n}x\S+ -> \d+x", header):
+            continue
+        got = max((r for r, st in blocks if on in st), default=0)
+        out.append(f"the {label} says {n}x{on // 60 if on % 60 == 0 else on}{' min' if on % 60 == 0 else ' s'}, "
+                   f"the steps have {got}")
+    return out
 
 
 # --- FTP: Intervals.icu reads % of its own set FTP; the plan trains on the training FTP ---
@@ -672,7 +752,7 @@ def _save(state: dict):
     with open(tmp, "w") as f:
         json.dump(state, f, indent=1)
     os.replace(tmp, path)
-    cutoff = date.today() - timedelta(days=KEEP_DAYS)
+    cutoff = min(date.today(), date.fromisoformat(state["date"])) - timedelta(days=KEEP_DAYS)   # keeps the file just saved
     for name in os.listdir(STATE_DIR):
         try:
             if date.fromisoformat(name.removeprefix("morning-")[:10]) < cutoff:

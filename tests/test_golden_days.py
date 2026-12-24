@@ -6,6 +6,9 @@ its own moment, with the database answers and state files it had, and must pass 
 
     "expect": {"2026-12-10": {"has": ["ftp_test", "gym_upper"], "not": ["gym_legs"]}}
 
+A day recorded with something already wrong in its files (what went to Intervals.icu) names the
+self-check problems it must find, and only those: "expect_problems": ["workout = plan"].
+
 Recordings the nightly self-check made by itself ("auto-...") show a problem not yet looked at:
 they are expected to fail (xfail) until a fix is in and the recording is renamed (drop "auto-"),
 which makes it a regression test. On a fresh clone there are none, and this file skips.
@@ -40,7 +43,8 @@ def test_recorded_day(path):
         result = selfcheck.run(at)
         from core import schedule
         plan = schedule.build()
-    assert not result["problems"], selfcheck.text(result)
+    found = sorted({p["check"] for p in result["problems"]})
+    assert found == sorted(set(meta.get("expect_problems") or [])), selfcheck.text(result)
     assert len(result["checked"]) >= 10, result["checked"]
     days = {d["date"]: [s["kind"] for s in d["sessions"]] for d in plan["days"]}
     for day, want in (meta.get("expect") or {}).items():

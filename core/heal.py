@@ -15,7 +15,9 @@ What it checks, and what it does:
     with an activity there: deleted, and you're told (2026-12-19: a skipped gym session stayed on
     Intervals.icu; core/workouts.remove_dropped now does it when the plan changes - this is the net);
   - our workout there that the plan no longer has, on a day without a lock: you're told (nothing
-    deleted).
+    deleted);
+  - our workout there (today, tomorrow; not done) whose steps don't match its name or the plan - a
+    rep lost (2026-12-24: "2x12" sent with one rep): built again from the plan and sent; you're told.
 - After a new activity: it is in the database, has its Last workout review, its best efforts
   (core/bests.py), its next session and its Strava note. A missing step is run again.
 - Stuck work: a database session idle inside a transaction for 10+ min (it can hold locks) is
@@ -272,6 +274,7 @@ def check_calendar(run: Run, today: date, fetch=_calendar):
         _check_dropped(run, day, today, stored, by_kind)
         if day >= today:
             _check_failed_pushes(run, day, today, stored, by_kind)
+            _check_steps(run, day, today, stored, by_kind)
 
 
 def _done_sports(day: date) -> set[str]:
@@ -355,6 +358,36 @@ def _check_failed_pushes(run: Run, day: date, today: date, stored: dict, by_kind
             run.problem(f"calendar.orphan:{day}/{kind}",
                         f"⚠️ {_label(by_kind[kind][0])} is on Intervals.icu for {when}, but the plan no longer has "
                         "it - delete it there if you won't do it.")
+
+
+def _check_steps(run: Run, day: date, today: date, stored: dict, by_kind: dict):
+    """Our workout on Intervals.icu (as it is there) whose steps don't match its name or the plan
+    (workouts.main_set_problems), not done yet: built again from the plan and sent again. 2026-12-24:
+    "Sweet spot 2x12" went out with one rep and was ridden from the watch."""
+    from core import workouts
+    done = None
+    for kind, w in stored.items():
+        if w.get("status") != "pushed":
+            continue
+        ev = next((e for e in by_kind.get(kind, []) if e["id"] == w.get("event_id")), None)
+        if not ev or ev.get("paired_activity_id"):
+            continue
+        live = {**w, "name": ev.get("name") or w.get("name"), "description": ev.get("description") or w.get("description")}
+        problems = workouts.main_set_problems(live)
+        if not problems:
+            continue
+        done = _done_sports(day) if done is None else done
+        if w.get("sport") in done:
+            continue
+
+        def push(kind=kind, d=day):
+            workouts.push(d.isoformat(), kind, now=True)
+
+        def matches(kind=kind, d=day):
+            return not workouts.main_set_problems(workouts._load(d)["workouts"].get(kind, {}))
+        run.repair("calendar.steps", f"{day}/{kind}",
+                   f"{_label(w)} ({_when(day, today)}) on Intervals.icu didn't match the plan ({problems[0]}) - "
+                   "built again and sent; sync the watch.", push, verify=matches)
 
 
 # --- 2. after a new activity ---
